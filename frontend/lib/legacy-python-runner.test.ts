@@ -2,216 +2,191 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it, vi } from "vitest";
 
-const legacyScript = readFileSync(fileURLToPath(new URL("../../script.js", import.meta.url)), "utf8");
+const legacyScript = readFileSync(fileURLToPath(new URL("../../code-lab-legacy.js", import.meta.url)), "utf8");
+const localWorkerScript = readFileSync(fileURLToPath(new URL("../../code-lab-worker.js", import.meta.url)), "utf8");
 const legacyPage = readFileSync(fileURLToPath(new URL("../../programs.html", import.meta.url)), "utf8");
-const sandboxRunnerScript = readFileSync(fileURLToPath(new URL("../../code-runner.js", import.meta.url)), "utf8");
-const remoteRunnerSource = legacyScript.match(/async function runRemoteCompiler\(code, lang, signal, stdinText = ""\) \{[\s\S]*?\n  \}\n\n  function boundedResultText/)?.[0]
-  .split("\n\n  function boundedResultText")[0];
-const pythonWorkerTemplate = legacyScript.match(/const pythonWorkerSource\s*=\s*`([\s\S]*?)`;/)?.[1] || "";
+const editorStyles = readFileSync(fileURLToPath(new URL("../../styles.css", import.meta.url)), "utf8");
 const executionErrorFormatter = legacyScript.match(/function formatExecutionError\(error, runnerLanguage\) \{[\s\S]*?\n  \}/)?.[0] || "";
-const runErrorFormatter = legacyScript.match(/function formatRunError\(error\) \{[\s\S]*?\n  \}/)?.[0] || "";
 
-function createRemoteRunner(fetchMock: unknown, runWandbox: unknown) {
-  return new Function(
-    "piston",
-    "fetch",
-    "formatPistonResult",
-    "readJsonLimited",
-    "runWandbox",
-    "COMPILER_TIMEOUT_MS",
-    `return (${remoteRunnerSource});`,
-  )({ Java: ["java", "1.0"] }, fetchMock, vi.fn(), vi.fn(), runWandbox, 30_000) as (
-    code: string,
-    language: string,
-    signal: AbortSignal,
-    stdinText?: string,
-  ) => Promise<unknown>;
+function makeInputBuffer(line: string, eof = false) {
+  const buffer = new SharedArrayBuffer(16 + 1_000_000);
+  const bytes = new TextEncoder().encode(line);
+  new Uint8Array(buffer, 16, bytes.byteLength).set(bytes);
+  const header = new Int32Array(buffer, 0, 4);
+  Atomics.store(header, 1, bytes.byteLength);
+  Atomics.store(header, 0, eof ? 2 : 1);
+  return buffer;
 }
 
-function createPythonWorker(onRun: (context: {
-  stdin: { stdin: () => string | null; isatty: boolean } | undefined;
-  globals: Map<string, (text?: string) => number | void>;
-}) => void | Promise<void>) {
-  const messages: Array<{ kind: string; text?: string }> = [];
-  let stdin: { stdin: () => string | null; isatty: boolean } | undefined;
+function createWorker(options: {
+  onPythonRun?: (context: {
+    stdin: { read: (buffer: Uint8Array) => number; isatty: boolean } | undefined;
+    globals: Map<string, (text?: string) => number | void>;
+  }) => void | Promise<void>;
+  sqlResults?: Array<{ columns: string[]; values: unknown[][] }>;
+} = {}) {
+  const messages: Array<{ kind: string; text?: string; runId?: number; line?: number }> = [];
+  let stdin: { read: (buffer: Uint8Array) => number; isatty: boolean } | undefined;
   const globals = new Map<string, (text?: string) => number | void>();
   const pyodide = {
-    setStdin: vi.fn((options: typeof stdin) => { stdin = options; }),
+    setStdin: vi.fn((value: typeof stdin) => { stdin = value; }),
     globals: { set: vi.fn((name: string, value: (text?: string) => number | void) => globals.set(name, value)) },
     runPython: vi.fn(),
-    runPythonAsync: vi.fn(async () => onRun({ stdin, globals })),
+    runPythonAsync: vi.fn(async () => options.onPythonRun?.({ stdin, globals })),
   };
-  const self = { postMessage: (message: { kind: string; text?: string }) => messages.push(message) };
-  const source = new Function("MAX_OUTPUT_CHARACTERS", "MAX_OUTPUT_MESSAGE_CHARACTERS", `return \`${pythonWorkerTemplate}\`;`)(1_000_000, 16_384) as string;
-  new Function("self", "importScripts", "loadPyodide", source)(self, vi.fn(), vi.fn(async () => pyodide));
-  return { self: self as typeof self & { onmessage: (event: { data: { kind: string; code: string; stdin: string } }) => Promise<void> }, messages, pyodide };
+  const database = { exec: vi.fn(() => options.sqlResults || []), close: vi.fn() };
+  const sqlRuntime = { Database: vi.fn(function () { return database; }) };
+  const typeScriptCompiler = {
+    ScriptTarget: { Latest: 99, ES2020: 7 },
+    ModuleKind: { None: 0 },
+    DiagnosticCategory: { Error: 1 },
+    createSourceFile: vi.fn(() => ({ externalModuleIndicator: undefined })),
+    transpileModule: vi.fn((code: string) => ({ outputText: code.replace(/: number/g, ""), diagnostics: [] })),
+  };
+  const self = {
+    postMessage: (message: { kind: string; text?: string; runId?: number; line?: number }) => messages.push(message),
+    ts: typeScriptCompiler,
+  };
+  const importScripts = vi.fn();
+  const loadPyodide = vi.fn(async () => pyodide);
+  const initSqlJs = vi.fn(async () => sqlRuntime);
+  new Function("self", "importScripts", "loadPyodide", "initSqlJs", localWorkerScript)(self, importScripts, loadPyodide, initSqlJs);
+  return {
+    self: self as typeof self & { onmessage: (event: { data: Record<string, unknown> }) => Promise<void> },
+    messages,
+    pyodide,
+    database,
+    importScripts,
+    loadPyodide,
+  };
 }
 
-describe("legacy Code Lab worker isolation", () => {
-  it("runs Pyodide in a sandboxed iframe worker, not in the host page", () => {
-    expect(legacyScript).toMatch(/frame\.sandbox\s*=\s*["']allow-scripts["']/);
-    expect(sandboxRunnerScript).toMatch(/new Worker\(/);
-    expect(legacyScript).not.toMatch(/py\.runPythonAsync\(code\)/);
+describe("legacy Code Lab browser worker", () => {
+  it("executes user snippets in a dedicated Worker, not on the page", () => {
+    expect(legacyScript).toContain('fetch("/code-lab-worker.js?v=worker-2"');
+    expect(legacyScript).toContain("new Worker(workerUrl");
+    expect(legacyScript).toContain("worker?.terminate()");
     expect(legacyScript).not.toContain("allow-same-origin");
-    expect(legacyScript).toContain("frame.src = `/code-runner.html?channel=");
-    expect(legacyScript).not.toContain("frame.srcdoc = srcdoc");
-    expect(sandboxRunnerScript).toContain("event.source !== parent");
-    expect(sandboxRunnerScript).toContain("new Worker(");
-    expect(legacyScript).toContain('let pyodide,outputLength=0,pendingOutput="",outputLimitSent=false;');
+    expect(legacyScript).not.toContain("frame.src = `/code-runner.html");
+    expect(localWorkerScript).toContain('new Function("console", "input", "readLine"');
+    expect(localWorkerScript).toContain("pyodide.runPythonAsync(data.code)");
+    expect(localWorkerScript).toContain("compiler.transpileModule(data.code");
   });
 
-  it("runs JavaScript in the worker instead of the page's main thread", () => {
-    const workerSource = legacyScript.match(/const javascriptWorkerSource\s*=\s*`([\s\S]*?)`;/)?.[1];
-    expect(workerSource).toContain('new Function("console",data.code');
-    expect(workerSource).toContain("Number(line)-2");
-    expect(legacyScript).toMatch(/function runInSandbox\(code, workerSource, runnerLanguage, signal, runId, stdinText = ""\)/);
-    expect(sandboxRunnerScript).toContain('worker.postMessage({');
-    expect(legacyScript).toMatch(/runInSandbox\([\s\S]*?language === "Python" \? pythonWorkerSource : javascriptWorkerSource/);
-  });
-
-  it("falls back when Piston is unavailable", async () => {
-    const remoteRunner = legacyScript.match(/async function runRemoteCompiler\(code, lang, signal, stdinText = ""\) \{([\s\S]*?)\n  \}\n\n  function boundedResultText/)?.[1];
-    const fetchMock = vi.fn().mockRejectedValue(new TypeError("Failed to fetch"));
-    const fallbackResult = { text: "Wandbox output", error: false };
-    const runWandbox = vi.fn().mockResolvedValue(fallbackResult);
-    const run = createRemoteRunner(fetchMock, runWandbox);
-
-    expect(remoteRunner).toContain("catch (error)");
-    expect(remoteRunner).toContain('if (signal.aborted || error?.name === "AbortError") throw error;');
-    expect(remoteRunner).toContain('if (signal.aborted) throw signal.reason || new Error("Run cancelled.");');
-    expect(remoteRunner).toContain("return runWandbox(code, lang, signal, stdinText);");
-    await expect(run("source", "Java", new AbortController().signal)).resolves.toEqual(fallbackResult);
-    expect(fetchMock).toHaveBeenCalledTimes(1);
-    expect(runWandbox).toHaveBeenCalledWith("source", "Java", expect.any(AbortSignal), "");
-  });
-
-  it("does not start the fallback compiler after cancellation", async () => {
-    const controller = new AbortController();
-    const cancellation = new Error("Run cancelled.");
-    controller.abort(cancellation);
-    const runWandbox = vi.fn();
-    const run = createRemoteRunner(vi.fn().mockRejectedValue(cancellation), runWandbox);
-
-    await expect(run("source", "Java", controller.signal)).rejects.toBe(cancellation);
-    expect(runWandbox).not.toHaveBeenCalled();
-  });
-
-  it("passes the program input to Piston and Wandbox", async () => {
-    const stdinText = "12.5\n42";
-    const controller = new AbortController();
-    const pistonFetch = vi.fn().mockResolvedValue({ ok: true });
-    const pistonRun = createRemoteRunner(pistonFetch, vi.fn());
-
-    await pistonRun("source", "Java", controller.signal, stdinText);
-
-    expect(JSON.parse(pistonFetch.mock.calls[0][1].body).stdin).toBe(stdinText);
-
-    const wandboxFetch = vi.fn().mockRejectedValue(new TypeError("Failed to fetch"));
-    const runWandbox = vi.fn().mockResolvedValue({ text: "", error: false });
-    const wandboxRun = createRemoteRunner(wandboxFetch, runWandbox);
-
-    await wandboxRun("source", "Java", controller.signal, stdinText);
-
-    expect(runWandbox).toHaveBeenCalledWith("source", "Java", controller.signal, stdinText);
-  });
-
-  it("routes batch stdin to Pyodide and posts flushed prompts before reading input", async () => {
-    let promptWasPostedBeforeRead = false;
-    let receivedInput = "";
-    const worker = createPythonWorker(({ stdin, globals }) => {
-      globals.get("__itclub_write_stdout")?.("Enter first number: ");
-      globals.get("__itclub_flush_stdout")?.();
-      promptWasPostedBeforeRead = worker.messages.some(({ kind, text }) => kind === "output" && text?.includes("Enter first number:"));
-      receivedInput = stdin?.stdin() ?? "";
+  it("routes typed Python stdin through setStdin, flushes prompts, and resets per run", async () => {
+    const observed: string[] = [];
+    const worker = createWorker({
+      onPythonRun: ({ stdin, globals }) => {
+        globals.get("__itclub_write_stdout")?.("Enter value: ");
+        const buffer = new Uint8Array(64);
+        const count = stdin?.read(buffer) || 0;
+        observed.push(new TextDecoder().decode(buffer.subarray(0, count)));
+      },
     });
+    await worker.self.onmessage({ data: {
+      kind: "run", runId: 1, language: "python", code: "value = input()", stdinBuffer: makeInputBuffer("12.5"),
+      pyodideBaseUrl: "http://127.0.0.1:18001/assets/vendor/pyodide/",
+    } });
+    expect(worker.pyodide.setStdin).toHaveBeenCalledWith(expect.objectContaining({ isatty: true, read: expect.any(Function) }));
+    expect(observed).toEqual(["12.5\n"]);
+    expect(worker.messages.some(({ kind }) => kind === "stdin-wait")).toBe(true);
+    expect(worker.messages.at(-1)?.kind).toBe("complete");
+    expect(worker.loadPyodide).toHaveBeenCalledWith({ indexURL: "http://127.0.0.1:18001/assets/vendor/pyodide/" });
+  });
 
-    await worker.self.onmessage({ data: { kind: "run", code: "num = float(input('Enter first number: '))", stdin: "12.5\n" } });
+  it("preserves blank stdin lines and treats Ctrl+D as EOF", async () => {
+    const observed: string[] = [];
+    const readOnce = async (buffer: SharedArrayBuffer, runId: number) => {
+      const worker = createWorker({ onPythonRun: ({ stdin }) => {
+        const bytes = new Uint8Array(16);
+        const count = stdin?.read(bytes) ?? -1;
+        observed.push(count < 0 ? "invalid" : new TextDecoder().decode(bytes.subarray(0, count)));
+      } });
+      await worker.self.onmessage({ data: {
+        kind: "run", runId, language: "python", code: "pass", stdinBuffer: buffer,
+        pyodideBaseUrl: "http://127.0.0.1:18001/assets/vendor/pyodide/",
+      } });
+    };
+    await readOnce(makeInputBuffer(""), 1);
+    await readOnce(makeInputBuffer("", true), 2);
+    expect(observed).toEqual(["\n", ""]);
+  });
 
-    expect(worker.pyodide.setStdin).toHaveBeenCalledWith(expect.objectContaining({ isatty: true, stdin: expect.any(Function) }));
-    expect(worker.pyodide.runPython).toHaveBeenCalledWith(expect.stringContaining("sys.stdout = _ITClubTextStream"));
-    expect(worker.pyodide.runPython).toHaveBeenCalledWith(expect.stringContaining("sys.stderr = _ITClubTextStream"));
-    expect(promptWasPostedBeforeRead).toBe(true);
-    expect(receivedInput).toBe("12.5");
+  it("routes JavaScript input and output through the worker terminal protocol", async () => {
+    const worker = createWorker();
+    await worker.self.onmessage({ data: {
+      kind: "run", runId: 3, language: "javascript", code: 'const value = Number(input()); console.log(value * 2);',
+      stdinBuffer: makeInputBuffer("21"),
+    } });
+    expect(worker.messages.some(({ kind }) => kind === "stdin-wait")).toBe(true);
+    expect(worker.messages.find(({ kind }) => kind === "output")?.text).toBe("42");
     expect(worker.messages.at(-1)?.kind).toBe("complete");
   });
 
-  it("preserves blank lines, CRLF input, and EOF in the stdin queue", async () => {
-    let received: Array<string | null> = [];
-    const worker = createPythonWorker(({ stdin }) => {
-      received = [stdin?.stdin() ?? null, stdin?.stdin() ?? null, stdin?.stdin() ?? null, stdin?.stdin() ?? null];
-    });
-
-    await worker.self.onmessage({ data: { kind: "run", code: "pass", stdin: "first\r\n\nthird" } });
-
-    expect(received).toEqual(["first", "", "third", null]);
+  it("transpiles local TypeScript before using the JavaScript terminal protocol", async () => {
+    const worker = createWorker();
+    await worker.self.onmessage({ data: {
+      kind: "run", runId: 7, language: "typescript", code: "const value: number = Number(input()); console.log(value * 2);",
+      stdinBuffer: makeInputBuffer("21"),
+      typescriptBaseUrl: "http://127.0.0.1:18001/assets/vendor/typescript/5.9.3/",
+    } });
+    expect(worker.importScripts).toHaveBeenCalledWith("http://127.0.0.1:18001/assets/vendor/typescript/5.9.3/typescript.js");
+    expect(worker.self.ts.transpileModule).toHaveBeenCalledOnce();
+    expect(worker.messages.some(({ kind }) => kind === "stdin-wait")).toBe(true);
+    expect(worker.messages.find(({ kind }) => kind === "output")?.text).toBe("42");
+    expect(worker.messages.at(-1)?.kind).toBe("complete");
   });
 
-  it("starts each worker run with a fresh stdin queue", async () => {
-    const received: Array<Array<string | null>> = [];
-    const worker = createPythonWorker(({ stdin }) => {
-      received.push([stdin?.stdin() ?? null, stdin?.stdin() ?? null]);
-    });
+  it("executes SQL in a fresh in-memory SQLite database and bounds output chunks", async () => {
+    const worker = createWorker({ sqlResults: [{ columns: ["name"], values: [["Ada"], ["Grace"]] }] });
+    await worker.self.onmessage({ data: {
+      kind: "run", runId: 4, language: "sql", code: "CREATE TABLE students(name TEXT); SELECT name FROM students;",
+      sqljsBaseUrl: "http://127.0.0.1:18001/assets/vendor/sqljs/",
+    } });
+    expect(worker.importScripts).toHaveBeenCalledWith("http://127.0.0.1:18001/assets/vendor/sqljs/sql-wasm.js");
+    expect(worker.database.exec).toHaveBeenCalledWith("CREATE TABLE students(name TEXT); SELECT name FROM students;");
+    expect(worker.database.close).toHaveBeenCalledOnce();
+    expect(worker.messages.filter(({ kind }) => kind === "output").map(({ text }) => text).join("")).toContain("Grace");
 
-    await worker.self.onmessage({ data: { kind: "run", code: "pass", stdin: "first\nsecond" } });
-    await worker.self.onmessage({ data: { kind: "run", code: "pass", stdin: "new value" } });
-
-    expect(received).toEqual([["first", "second"], ["new value", null]]);
-  });
-
-  it("explains when a Python input call reaches EOF without hiding other errors", () => {
-    const formatExecutionError = new Function(`${executionErrorFormatter}; return formatExecutionError;`)() as (
-      error: unknown,
-      runnerLanguage: string,
-    ) => string;
-    const eofError = formatExecutionError(
-      "PythonError: Traceback (most recent call last):\nEOFError: EOF when reading a line",
-      "python",
-    );
-
-    expect(eofError).toBe("This program needs more input. Add one value per line in the input box and run again.");
-    expect(eofError).not.toContain("Traceback");
-    expect(formatExecutionError("ValueError: invalid value", "python")).toBe("ValueError: invalid value");
-    expect(formatExecutionError("EOFError: EOF when reading a line", "javascript")).toContain("EOFError");
-  });
-
-  it("shows a Python traceback without adding the JavaScript message-handler stack", () => {
-    const formatRunError = new Function(
-      "formatError",
-      `${runErrorFormatter}; return formatRunError;`,
-    )(() => "ValueError: bad value\n    at onMessage (script.js:1:1)") as (error: unknown) => string;
-    const traceback = "PythonError: Traceback (most recent call last):\nValueError: bad value";
-
-    expect(formatRunError({ executionOutput: traceback })).toBe(traceback);
-    expect(formatRunError({ executionOutput: traceback })).not.toContain("at onMessage");
-  });
-
-  it("chunks large worker output without losing characters or changing Python tracebacks", async () => {
-    const largeText = "x".repeat(40_000);
-    const worker = createPythonWorker(({ globals }) => {
-      globals.get("__itclub_write_stdout")?.(largeText);
-      globals.get("__itclub_flush_stdout")?.();
-    });
-    await worker.self.onmessage({ data: { kind: "run", code: "print('large')", stdin: "" } });
-    const chunks = worker.messages.filter(({ kind }) => kind === "output").map(({ text }) => text || "");
+    const large = createWorker({ onPythonRun: ({ globals }) => { globals.get("__itclub_write_stdout")?.("x".repeat(40_000)); } });
+    await large.self.onmessage({ data: {
+      kind: "run", runId: 5, language: "python", code: "pass", stdinBuffer: makeInputBuffer(""),
+      pyodideBaseUrl: "http://127.0.0.1:18001/assets/vendor/pyodide/",
+    } });
+    const chunks = large.messages.filter(({ kind }) => kind === "output").map(({ text }) => text || "");
     expect(chunks.length).toBeGreaterThan(1);
     expect(Math.max(...chunks.map((chunk) => chunk.length))).toBeLessThanOrEqual(16_384);
-    expect(chunks.join("")).toBe(largeText);
-
-    const traceback = "Traceback (most recent call last):\n  File \"<exec>\", line 2\nValueError: invalid value";
-    const failingWorker = createPythonWorker(() => { throw new Error(traceback); });
-    await failingWorker.self.onmessage({ data: { kind: "run", code: "raise ValueError()", stdin: "" } });
-    expect(failingWorker.messages.at(-1)?.kind).toBe("error");
-    expect(failingWorker.messages.at(-1)?.text).toContain(traceback);
-    expect(failingWorker.messages.at(-1)?.text).toContain("line 2");
+    expect(chunks.join("")).toBe("x".repeat(40_000));
   });
 
-  it("provides a batch-input field without changing the browser-execution notice", () => {
-    expect(legacyScript).toContain('inputLabel.textContent = "Program input (one line per Python input() call; grey examples are placeholders)"');
-    expect(legacyScript).toContain('stdinInput.placeholder = "Enter values, one per line\\nExample only: 12.5\\n42"');
-    expect(legacyScript).toContain('stdinPanel.hidden = language !== "Python" && !piston[language]');
-    expect(legacyScript).toContain("const stdinText = stdinInput.value;");
-    expect(legacyScript).toContain('stdin: stdinText');
-    expect(legacyScript).toContain('if (currentRun) cancelCurrentRun("Run cancelled because output was cleared.", "CANCELLED");');
-    expect(legacyPage).toContain("Python and JavaScript run in your browser.");
+  it("preserves Python tracebacks and user-facing EOF guidance", async () => {
+    const traceback = "Traceback (most recent call last):\n  File \"<exec>\", line 2\nValueError: invalid value";
+    const worker = createWorker({ onPythonRun: () => { throw new Error(traceback); } });
+    await worker.self.onmessage({ data: {
+      kind: "run", runId: 6, language: "python", code: "raise ValueError()", stdinBuffer: makeInputBuffer(""),
+      pyodideBaseUrl: "http://127.0.0.1:18001/assets/vendor/pyodide/",
+    } });
+    expect(worker.messages.at(-1)?.kind).toBe("error");
+    expect(worker.messages.at(-1)?.text).toContain(traceback);
+    const formatter = new Function(`${executionErrorFormatter}; return formatExecutionError;`)() as (error: unknown, language: string) => string;
+    expect(formatter("PythonError: EOFError: EOF when reading a line", "python")).toContain("Input ended in the terminal");
+    expect(formatter("ValueError: invalid value", "python")).toBe("ValueError: invalid value");
+  });
+
+  it("keeps unsupported languages unavailable and removes the separate input field", () => {
+    expect(legacyScript).toContain('const localLanguages = new Set(["Python", "JavaScript", "HTML", "SQL", "TypeScript"])');
+    expect(legacyScript).toContain('const TYPESCRIPT_BASE_URL = new URL("/assets/vendor/typescript/5.9.3/", window.location.href).href');
+    expect(legacyScript).toContain("typescriptBaseUrl: TYPESCRIPT_BASE_URL");
+    expect(legacyScript).toContain("Unavailable: no local runtime");
+    expect(legacyScript).toContain('editorTab.textContent = "Editor"');
+    expect(legacyScript).toContain('outputTab.textContent = "Output"');
+    expect(legacyScript).toContain('switchCodeLabTab("output")');
+    expect(legacyScript).not.toContain("stdinPanel");
+    expect(legacyScript).not.toContain("Program input");
+    expect(legacyScript).toContain('if (currentRun) cancelCurrentRun("Run stopped because output was cleared.", "CANCELLED");');
+    expect(legacyPage).toContain("Remote compilers are unavailable");
+    expect(legacyPage).not.toContain("Program input");
+    expect(localWorkerScript).not.toMatch(/https?:\/\/(?!127\.0\.0\.1|localhost)/);
+    expect(editorStyles).toContain(".code-lab-tabs");
   });
 });

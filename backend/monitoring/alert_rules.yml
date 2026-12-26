@@ -1,0 +1,61 @@
+groups:
+  - name: itclub-http
+    rules:
+      - alert: ItClubHighHttp5xxRatio
+        expr: sum(rate(itclub_http_requests_total{status_code=~"5.."}[5m])) / clamp_min(sum(rate(itclub_http_requests_total[5m])), 0.001) > 0.05
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: IT Club API 5xx ratio is above 5%
+      - alert: ItClubPublicCacheNoHits
+        expr: sum(rate(itclub_public_cache_lookups_total{result="hit"}[15m])) == 0 and sum(rate(itclub_public_cache_lookups_total[15m])) > 0
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: Public response cache is seeing requests but no hits
+  - name: itclub-resources
+    rules:
+      - alert: ItClubDatabasePoolPressure
+        expr: itclub_db_pool_checked_out / clamp_min(itclub_db_pool_capacity, 1) > 0.8
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: IT Club database connection pool is above 80% utilization
+      - alert: ItClubBackupQueueDepth
+        expr: itclub_backup_queue_depth > 10
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: IT Club backup queue has more than 10 waiting jobs
+      - alert: ItClubBackupQueueAge
+        expr: itclub_backup_queue_oldest_age_seconds > 900
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: IT Club backup queue has a job older than 15 minutes
+      - alert: ItClubPostgresBackupStale
+        expr: absent(itclub_backup_last_success_timestamp_seconds{kind="postgres"}) or time() - itclub_backup_last_success_timestamp_seconds{kind="postgres"} > 108000
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: No verified PostgreSQL backup completed within 30 hours
+      - alert: ItClubMediaBackupStale
+        expr: absent(itclub_backup_last_success_timestamp_seconds{kind="media"}) or time() - itclub_backup_last_success_timestamp_seconds{kind="media"} > 108000
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: No verified media backup completed within 30 hours
+      - alert: ItClubBackupTaskFailures
+        expr: sum by (kind) (rate(itclub_backup_task_runs_total{outcome="failed"}[15m])) > 0
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: IT Club backup task retries are failing

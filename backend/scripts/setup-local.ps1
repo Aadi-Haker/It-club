@@ -32,8 +32,13 @@ function Test-SupportedPython {
 
 $pythonExecutable = $null
 $pythonPrefixArgs = @()
+
+if ((Test-Path -LiteralPath $venvPython -PathType Leaf) -and (Test-SupportedPython -Executable $venvPython)) {
+    $pythonExecutable = $venvPython
+}
+
 $pythonCommand = Get-Command python -ErrorAction SilentlyContinue
-if ($pythonCommand -and (Test-SupportedPython -Executable $pythonCommand.Path)) {
+if (-not $pythonExecutable -and $pythonCommand -and (Test-SupportedPython -Executable $pythonCommand.Path)) {
     $pythonExecutable = $pythonCommand.Path
 }
 

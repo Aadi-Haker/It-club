@@ -29,16 +29,25 @@ describe("language catalog", () => {
     expect(languageCatalog.find(({ displayName }) => displayName === "XML")?.fileExtensions).toContain(".xml");
   });
 
-  it("describes all catalog entries as syntax-only until execution adapters exist", () => {
+  it("enables only the local Python, JavaScript, and TypeScript execution adapters", () => {
+    expect(languageCatalog.filter((language) => language.executionSupported).map(({ id }) => id).sort())
+      .toEqual(["javascript", "python", "typescript"]);
+
     for (const language of languageCatalog) {
       expect(language.id).toBeTruthy();
       expect(language.category).toBeTruthy();
       expect(Array.isArray(language.fileExtensions)).toBe(true);
       expect(language.syntaxHighlightingId).toBeTruthy();
-      expect(language.executionSupported).toBe(false);
-      expect(language.executionEngine).toBeNull();
-      expect(language.runtimeVersion).toBeNull();
-      expect(language.securityRestrictions).toContain("Execution is disabled");
+      if (language.id === "python") {
+        expect(language).toMatchObject({ executionSupported: true, executionEngine: "pyodide", runtimeVersion: "0.29.3" });
+      } else if (language.id === "javascript") {
+        expect(language).toMatchObject({ executionSupported: true, executionEngine: "browser-worker", runtimeVersion: null });
+      } else if (language.id === "typescript") {
+        expect(language).toMatchObject({ executionSupported: true, executionEngine: "typescript-worker", runtimeVersion: "5.9.3" });
+      } else {
+        expect(language).toMatchObject({ executionSupported: false, executionEngine: null, runtimeVersion: null });
+        expect(language.securityRestrictions).toContain("Execution is unavailable");
+      }
       expect(() => new URL(language.documentationUrl)).not.toThrow();
     }
   });

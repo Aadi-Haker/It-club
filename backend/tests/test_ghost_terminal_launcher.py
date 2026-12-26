@@ -13,7 +13,7 @@ def make_request(origin="http://127.0.0.1:8080", client_host="127.0.0.1"):
         "path": "/api/local/ghost-terminal",
         "headers": headers,
         "client": (client_host, 12345),
-        "server": ("127.0.0.1", 18000),
+        "server": ("127.0.0.1", 18001),
     })
 
 

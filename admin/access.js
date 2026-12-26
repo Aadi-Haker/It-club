@@ -1,4 +1,4 @@
-const accessApiBase=['localhost','127.0.0.1'].includes(location.hostname.toLowerCase())?`${location.protocol}//${location.hostname}:18000`:'',accessConfiguredApiBase=typeof window.ITCLUB_API_BASE==='string'?window.ITCLUB_API_BASE:accessApiBase,ACCESS_API=accessConfiguredApiBase.replace(/\/+$/,'');
+const accessApiBase=['localhost','127.0.0.1'].includes(location.hostname.toLowerCase())?`${location.protocol}//${location.hostname}:${['3000','8080'].includes(location.port)?'18001':(location.port||'18001')}`:'',accessConfiguredApiBase=typeof window.ITCLUB_API_BASE==='string'?window.ITCLUB_API_BASE:accessApiBase,ACCESS_API=accessConfiguredApiBase.replace(/\/+$/,'');
 const accessElement=selector=>document.querySelector(selector);
 let accessOptions;
 
@@ -31,6 +31,7 @@ function renderPermissions(container,role,selected){
 function checkedPermissions(container){return Array.from(container.querySelectorAll('input:checked'),input=>input.value);}
 function field(labelText,input){const label=document.createElement('label');label.append(document.createTextNode(labelText),input);return label;}
 function makeButton(label,className,handler){const button=document.createElement('button');button.type='button';button.textContent=label;if(className)button.className=className;button.addEventListener('click',handler);return button;}
+function showMfaSetup(setup){window.alert(`Add this account to a TOTP authenticator now. This enrollment secret is shown once; store it only in the authenticator.\n\nSecret: ${setup.secret}\n\nIf it is lost, use Reset MFA setup to issue a new secret.`);}
 
 async function refreshAccounts(){
   const list=accessElement('#accountList'),error=accessElement('#accountError');
@@ -44,7 +45,7 @@ async function refreshAccounts(){
 
 function renderAccount(account){
   const card=document.createElement('article');card.className='account-card';
-  const heading=document.createElement('h3');heading.textContent=`Account #${account.id} · ${account.role} · ${account.active?'Active':'Suspended'}`;card.append(heading);
+  const heading=document.createElement('h3');heading.textContent=`Account #${account.id} · ${account.role} · ${account.active?'Active':'Suspended'}${account.role==='admin'?` · MFA ${account.mfa_enabled?'enabled':'not enrolled'}`:''}`;card.append(heading);
   const form=document.createElement('form');
   const username=document.createElement('input');username.value=account.username;username.minLength=3;username.maxLength=80;username.pattern='[A-Za-z0-9][A-Za-z0-9._@-]*';username.required=true;form.append(field('Account ID',username));
   const role=document.createElement('select');
@@ -58,7 +59,7 @@ function renderAccount(account){
   const error=document.createElement('p');error.className='error';error.setAttribute('role','alert');
   actions.append(makeButton('Save account and permissions','',async()=>{
     error.textContent='';
-    try{await accessRequest(`/api/super-admin/accounts/${account.id}`,{method:'PATCH',headers:accessWriteHeaders(),body:JSON.stringify({username:username.value,role:role.value,permissions:checkedPermissions(permissions)})});await refreshAccounts();await refreshAudit();}
+    try{const updated=await accessRequest(`/api/super-admin/accounts/${account.id}`,{method:'PATCH',headers:accessWriteHeaders(),body:JSON.stringify({username:username.value,role:role.value,permissions:checkedPermissions(permissions)})});if(updated.mfa_setup)showMfaSetup(updated.mfa_setup);await refreshAccounts();await refreshAudit();}
     catch(problem){error.textContent=problem.message;}
   }));
   actions.append(makeButton(account.active?'Suspend':'Reactivate','secondary',async()=>{
@@ -71,6 +72,12 @@ function renderAccount(account){
     if(password===null)return;
     error.textContent='';
     try{await accessRequest(`/api/super-admin/accounts/${account.id}/reset-password`,{method:'POST',headers:accessWriteHeaders(),body:JSON.stringify({password})});window.alert('Password reset. Existing sessions for this account were revoked.');await refreshAudit();}
+    catch(problem){error.textContent=problem.message;}
+  }));
+  if(account.role==='admin')actions.append(makeButton('Reset MFA setup','secondary',async()=>{
+    if(!window.confirm(`Issue a new authenticator secret for ${account.username}? Their existing sessions will be revoked.`))return;
+    error.textContent='';
+    try{const result=await accessRequest(`/api/super-admin/accounts/${account.id}/reset-mfa`,{method:'POST',headers:accessWriteHeaders()});showMfaSetup(result.mfa_setup);await refreshAccounts();await refreshAudit();}
     catch(problem){error.textContent=problem.message;}
   }));
   actions.append(makeButton('Delete account','secondary',async()=>{
@@ -118,7 +125,8 @@ async function initializeAccess(){
       event.preventDefault();const error=accessElement('#createError');error.textContent='';
       const form=new FormData(event.currentTarget);
       try{
-        await accessRequest('/api/super-admin/accounts',{method:'POST',headers:accessWriteHeaders(),body:JSON.stringify({username:form.get('username'),password:form.get('password'),role:form.get('role'),permissions:checkedPermissions(accessElement('#createPermissions'))})});
+        const created=await accessRequest('/api/super-admin/accounts',{method:'POST',headers:accessWriteHeaders(),body:JSON.stringify({username:form.get('username'),password:form.get('password'),role:form.get('role'),permissions:checkedPermissions(accessElement('#createPermissions'))})});
+        if(created.mfa_setup)showMfaSetup(created.mfa_setup);
         event.currentTarget.reset();role.value='admin';renderPermissions(accessElement('#createPermissions'),'admin',accessOptions.admin.default);await refreshAccounts();await refreshAudit();
       }catch(problem){error.textContent=problem.message;}
     });

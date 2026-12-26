@@ -6,10 +6,12 @@ import { legacyUrl } from "@/lib/legacy-url";
 import { ThemeToggle } from "@/components/theme-toggle";
 
 const navigation = [
+  ["Home", "/"],
+  ["About Us", "/index.html#about"],
   ["Events", "/events.html"],
   ["Projects", "/projects.html"],
   ["Code Lab", "/code-lab"],
-  ["Team", "/team.html"],
+  ["Our Team", "/team.html"],
   ["Results", "/results.html"],
 ] as const;
 
@@ -52,7 +54,7 @@ export function SiteHeader() {
         <div className="nav-actions">
           <ThemeToggle />
           <a className="button button-primary button-small" href={legacyUrl("/join.html")}>
-            Become a member
+            Join Club
           </a>
         </div>
       </nav>

@@ -9,6 +9,7 @@ __pycache__/
 .pytest_cache/
 .venv/
 **/.venv-incompatible-*/
+/backend/.local-servers/
 venv/
 *.db
 *.sqlite3

@@ -3,6 +3,11 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="description" content="Find CCRC IT Club workshops, hackathons, CTF competitions, and developer meetups." />
+  <meta property="og:type" content="website" />
+  <meta property="og:title" content="Events — IT Club" />
+  <meta property="og:description" content="Find CCRC IT Club workshops, hackathons, CTF competitions, and developer meetups." />
+  <meta name="twitter:card" content="summary" />
   <title>Events — IT club</title>
   <link rel="icon" type="image/png" href="assets/logo.png" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
@@ -82,9 +87,15 @@
       </div>
 
       <p class="event-empty" id="eventsEmpty" role="status" aria-live="polite">Loading published events…</p>
-      <div class="cards-grid" id="eventsGrid" aria-live="polite"></div>
+      <div class="cards-grid" id="eventsGrid" aria-live="polite" aria-busy="true" aria-label="Event schedule">
+        <article class="event-card event-skeleton" aria-hidden="true"><span class="skeleton-pulse skeleton-line skeleton-line-short"></span><span class="skeleton-pulse skeleton-line skeleton-line-title"></span><span class="skeleton-pulse skeleton-line"></span><span class="skeleton-pulse skeleton-line skeleton-line-wide"></span></article>
+        <article class="event-card event-skeleton" aria-hidden="true"><span class="skeleton-pulse skeleton-line skeleton-line-short"></span><span class="skeleton-pulse skeleton-line skeleton-line-title"></span><span class="skeleton-pulse skeleton-line"></span><span class="skeleton-pulse skeleton-line skeleton-line-wide"></span></article>
+        <article class="event-card event-skeleton" aria-hidden="true"><span class="skeleton-pulse skeleton-line skeleton-line-short"></span><span class="skeleton-pulse skeleton-line skeleton-line-title"></span><span class="skeleton-pulse skeleton-line"></span><span class="skeleton-pulse skeleton-line skeleton-line-wide"></span></article>
+      </div>
     </section>
   </main>
+
+  <div class="reference-panel selection-result" id="registrationSuccess" role="status" aria-live="polite" tabindex="-1" hidden></div>
 
   <footer class="footer container"><div class="footer-inner"><p>© 2026 IT Club · Built by <a class="creator-link" href="https://www.instagram.com/aadi_32121/" target="_blank" rel="noopener noreferrer">Aaditya Kumar Pandey</a></p></div></footer>
 
@@ -96,7 +107,8 @@
         <button class="modal-close" data-close-modal>&times;</button>
       </div>
       <form class="modal-form" id="registerForm">
-        <input type="hidden" id="registerEventName" name="event" />
+        <label class="form-honeypot" aria-hidden="true">Website<input name="website" type="text" tabindex="-1" autocomplete="off" /></label>
+        <input type="hidden" id="registerEventId" name="event_id" />
         <label>Full Name
           <input name="name" type="text" required maxlength="160" placeholder="Your full name" />
         </label>
@@ -119,6 +131,7 @@
           </select>
         </label>
         <button type="submit" class="btn btn-gradient full-width confirm-registration">Confirm Registration</button>
+        <p class="selection-result" id="registrationFormError" data-result="error" role="alert" hidden></p>
       </form>
     </div>
   </div>

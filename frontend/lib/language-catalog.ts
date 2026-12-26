@@ -1,3 +1,5 @@
+import { PYODIDE_RUNTIME_VERSION, TYPESCRIPT_RUNTIME_VERSION } from "./code-lab-runtime";
+
 export interface LanguageEntry {
   displayName: string;
   id: string;
@@ -5,9 +7,9 @@ export interface LanguageEntry {
   fileExtensions: readonly string[];
   syntaxHighlightingId: string;
   editorMode: "javascript" | "html" | "css" | "python" | "sql" | "json" | "plain";
-  executionSupported: false;
-  executionEngine: null;
-  runtimeVersion: null;
+  executionSupported: boolean;
+  executionEngine: "browser-worker" | "typescript-worker" | "pyodide" | null;
+  runtimeVersion: string | null;
   securityRestrictions: string;
   documentationUrl: string;
 }
@@ -302,6 +304,9 @@ function languageId(name: string): string {
 export const languageCatalog: readonly LanguageEntry[] = languageGroups.flatMap(({ category, names }) =>
   names.split("|").map((displayName) => {
     const id = languageId(displayName);
+    const executionEngine = id === "python"
+      ? "pyodide"
+      : id === "typescript" ? "typescript-worker" : id === "javascript" ? "browser-worker" : null;
     return {
       displayName,
       id,
@@ -309,10 +314,14 @@ export const languageCatalog: readonly LanguageEntry[] = languageGroups.flatMap(
       fileExtensions: extensionById[id] ?? [],
       syntaxHighlightingId: id,
       editorMode: editorModeById[id] ?? "plain",
-      executionSupported: false,
-      executionEngine: null,
-      runtimeVersion: null,
-      securityRestrictions: "Execution is disabled. Code remains in this browser unless you save it locally or download it.",
+      executionSupported: executionEngine !== null,
+      executionEngine,
+      runtimeVersion: id === "python" ? PYODIDE_RUNTIME_VERSION : id === "typescript" ? TYPESCRIPT_RUNTIME_VERSION : null,
+      securityRestrictions: executionEngine
+        ? id === "typescript"
+          ? "Transpiles TypeScript locally in a browser Worker and runs the JavaScript there; semantic type checking and imported modules are not supported. No remote compiler is used; browser memory is not hard-capped and this is not a hostile-code sandbox."
+          : "Runs in a browser Worker on this device. No remote compiler is used; browser memory is not hard-capped and this is not a hostile-code sandbox."
+        : "Execution is unavailable for this language. Code stays in this browser unless you save it locally or download it.",
       documentationUrl:
         documentationUrls[id] ?? `https://devdocs.io/#q=${encodeURIComponent(displayName)}`,
     };

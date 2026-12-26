@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="description" content="The IT Club site is temporarily unavailable." />
+    <title>Service temporarily unavailable — IT Club</title>
+    <link rel="icon" type="image/png" href="/assets/logo.png" />
+    <link rel="stylesheet" href="/styles.css" />
+    <script>
+      (function () {
+        if (localStorage.getItem('it-club-theme') === 'light') document.documentElement.setAttribute('data-theme', 'light');
+      })();
+    </script>
+  </head>
+  <body class="site-error-page">
+    <main class="container site-error-main" id="main-content">
+      <p class="eyebrow mono">SERVICE UNAVAILABLE</p>
+      <h1>We couldn’t load this page.</h1>
+      <p class="card-desc">Please try again in a moment, or return to the homepage.</p>
+      <a class="btn btn-gradient btn-lg" href="/index.html">Return to the IT Club home page</a>
+    </main>
+    <script src="/footer.js"></script>
+  </body>
+</html>

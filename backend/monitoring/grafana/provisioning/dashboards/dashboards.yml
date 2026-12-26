@@ -1,0 +1,11 @@
+apiVersion: 1
+
+providers:
+  - name: IT Club
+    orgId: 1
+    folder: IT Club
+    type: file
+    disableDeletion: true
+    editable: false
+    options:
+      path: /var/lib/grafana/dashboards

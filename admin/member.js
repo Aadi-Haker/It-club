@@ -1,4 +1,4 @@
-const memberApiBase=['localhost','127.0.0.1'].includes(location.hostname.toLowerCase())?`${location.protocol}//${location.hostname}:18000`:'',memberConfiguredApiBase=typeof window.ITCLUB_API_BASE==='string'?window.ITCLUB_API_BASE:memberApiBase,MEMBER_API=memberConfiguredApiBase.replace(/\/+$/,'');
+const memberApiBase=['localhost','127.0.0.1'].includes(location.hostname.toLowerCase())?`${location.protocol}//${location.hostname}:${['3000','8080'].includes(location.port)?'18001':(location.port||'18001')}`:'',memberConfiguredApiBase=typeof window.ITCLUB_API_BASE==='string'?window.ITCLUB_API_BASE:memberApiBase,MEMBER_API=memberConfiguredApiBase.replace(/\/+$/,'');
 const memberElement=selector=>document.querySelector(selector);
 let memberCanUpdateDrafts=false;
 function memberCsrf(){return document.cookie.split('; ').find(cookie=>cookie.startsWith('itclub_csrf='))?.split('=').slice(1).join('=')||'';}

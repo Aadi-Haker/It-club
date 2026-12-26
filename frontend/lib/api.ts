@@ -10,7 +10,7 @@ export class ApiError extends Error {
   }
 }
 
-const apiBaseUrl = (process.env.NEXT_PUBLIC_API_BASE_URL ?? "http://localhost:18000").replace(/\/+$/, "");
+const apiBaseUrl = (process.env.NEXT_PUBLIC_API_BASE_URL ?? "http://localhost:18001").replace(/\/+$/, "");
 
 export const api = axios.create({
   baseURL: apiBaseUrl,

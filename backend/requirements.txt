@@ -10,4 +10,13 @@ starlette==1.11.2
 itsdangerous==2.2.0
 redis==5.2.1
 alembic==1.14.0
+python-dotenv==1.2.4
 argon2-cffi==25.1.0
+celery==5.5.3
+opentelemetry-api==1.46.1
+opentelemetry-sdk==1.46.1
+opentelemetry-exporter-otlp-proto-http==1.46.1
+opentelemetry-instrumentation-fastapi==0.67b1
+opentelemetry-instrumentation-sqlalchemy==0.67b1
+opentelemetry-instrumentation-redis==0.67b1
+opentelemetry-instrumentation-celery==0.67b1

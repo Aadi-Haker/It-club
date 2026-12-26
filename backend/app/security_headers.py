@@ -14,7 +14,8 @@ def _content_hashes(pattern, content):
         if re.search(rb"\bsrc\s*=", attributes, re.IGNORECASE):
             continue
         if body.strip():
-            digest = base64.b64encode(hashlib.sha256(body).digest()).decode("ascii")
+            normalized_body=body.replace(b"\r\n",b"\n").replace(b"\r",b"\n")
+            digest = base64.b64encode(hashlib.sha256(normalized_body).digest()).decode("ascii")
             hashes.append(f"'sha256-{digest}'")
     return hashes
 
@@ -43,27 +44,53 @@ def websocket_sources_for_origin(origin, local_development=False):
     source=f'{websocket_scheme}://{host}{f":{port}" if port and port!=default_port else ""}'
     sources=[source]
     if local_development and is_loopback:
-        local_source=f'ws://{host}:18000'
+        local_source=f'ws://{host}:18001'
         if local_source not in sources: sources.append(local_source)
     return tuple(sources)
 
 
-def legacy_content_security_policy(content, sandbox_runner=False, websocket_sources=()):
-    script_sources = ["'self'", "https://cdn.jsdelivr.net", "'wasm-unsafe-eval'"]
+def legacy_content_security_policy(content, sandbox_runner=False, websocket_sources=(), monaco_editor=False, admin_preview=False, site_origin=None):
+    script_sources = ["'self'", "'wasm-unsafe-eval'"]
     style_sources = ["'self'", "https://fonts.googleapis.com"]
     if sandbox_runner:
         script_sources.append("'unsafe-eval'")
+    elif monaco_editor:
+        script_sources.append("'unsafe-eval'")
+        script_sources.extend(_content_hashes(_INLINE_SCRIPT, content))
     else:
+        script_sources.append("https://cdn.jsdelivr.net")
         script_sources.extend(_content_hashes(_INLINE_SCRIPT, content))
         style_sources.extend(_content_hashes(_INLINE_STYLE, content))
-    frame_ancestors = "'self'" if sandbox_runner else "'none'"
+    frame_ancestors = "'self'" if sandbox_runner or admin_preview else "'none'"
+    if sandbox_runner:
+        connect_sources = ["'self'"]
+    elif monaco_editor:
+        try:
+            parsed_origin = urlsplit(site_origin or "")
+            authority = parsed_origin.netloc
+            if (parsed_origin.scheme not in {"http", "https"} or not parsed_origin.hostname or parsed_origin.username
+                    or parsed_origin.password or not re.fullmatch(r"[A-Za-z0-9.\[\]:-]+", authority)):
+                raise ValueError
+            parsed_origin.port
+            base_origin = f"{parsed_origin.scheme}://{authority}"
+            connect_sources = [
+                f"{base_origin}/code-lab-worker.js",
+                f"{base_origin}/assets/vendor/pyodide/",
+                f"{base_origin}/assets/vendor/sqljs/",
+                f"{base_origin}/api/public/site-settings",
+            ]
+        except (TypeError, ValueError):
+            connect_sources = ["'none'"]
+    else:
+        connect_sources = ["'self'", *websocket_sources, "https://cdn.jsdelivr.net"]
+    font_sources = "'self' https://fonts.gstatic.com data:" if monaco_editor else "'self' https://fonts.gstatic.com"
     directives = (
         "default-src 'self'",
         f"script-src {' '.join(script_sources)}",
         f"style-src {' '.join(style_sources)}",
-        "img-src 'self' data:",
-        "font-src 'self' https://fonts.gstatic.com",
-        f"connect-src 'self' {' '.join(websocket_sources)} https://cdn.jsdelivr.net https://emkc.org https://wandbox.org",
+        f"img-src 'self' data:{' blob:' if admin_preview else ''}",
+        f"font-src {font_sources}",
+        f"connect-src {' '.join(connect_sources)}",
         "worker-src 'self' blob: data:",
         "frame-src 'self' blob: data:",
         "media-src 'self' data:",
@@ -72,7 +99,37 @@ def legacy_content_security_policy(content, sandbox_runner=False, websocket_sour
         "form-action 'self'",
         f"frame-ancestors {frame_ancestors}",
     )
+    if monaco_editor:
+        directives += ("style-src-attr 'unsafe-inline'", f"style-src-elem {' '.join(style_sources)} 'unsafe-inline'")
     return "; ".join(directives)
+
+
+def code_lab_worker_content_security_policy(origin):
+    try:
+        parsed = urlsplit(origin)
+        if parsed.scheme not in {"http", "https"} or not parsed.hostname or parsed.username or parsed.password:
+            raise ValueError
+        authority = parsed.netloc
+        if not re.fullmatch(r"[A-Za-z0-9.\[\]:-]+", authority):
+            raise ValueError
+        parsed.port
+        runtime_sources = (
+            f"{parsed.scheme}://{authority}/assets/vendor/pyodide/",
+            f"{parsed.scheme}://{authority}/assets/vendor/sqljs/",
+        )
+    except (TypeError, ValueError):
+        runtime_sources = ()
+    connect_sources = " ".join(runtime_sources) if runtime_sources else "'none'"
+    return "; ".join((
+        "default-src 'none'",
+        "script-src 'self' 'unsafe-eval' 'wasm-unsafe-eval'",
+        f"connect-src {connect_sources}",
+        "worker-src 'self' blob: data:",
+        "object-src 'none'",
+        "base-uri 'none'",
+        "form-action 'none'",
+        "frame-ancestors 'none'",
+    ))
 
 
 def api_content_security_policy():

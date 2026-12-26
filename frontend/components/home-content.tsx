@@ -3,6 +3,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { ApiError, api } from "@/lib/api";
 import { homeContentSchema } from "@/lib/schemas";
+import { DataLoadError } from "./data-load-error";
 
 async function fetchHomeContent() {
   try {
@@ -18,18 +19,17 @@ export function HomeContent() {
   const query = useQuery({ queryKey: ["public-content", "home"], queryFn: fetchHomeContent });
 
   if (query.isPending) {
-    return <p aria-live="polite" className="content-state">Loading published updates…</p>;
+    return (
+      <div aria-busy="true" aria-label="Loading published updates" className="content-state content-state-skeleton" role="status">
+        <span aria-hidden="true" className="skeleton-pulse skeleton-line skeleton-line-title" />
+        <span aria-hidden="true" className="skeleton-pulse skeleton-line" />
+        <span aria-hidden="true" className="skeleton-pulse skeleton-line skeleton-line-wide" />
+      </div>
+    );
   }
 
   if (query.isError) {
-    return (
-      <div aria-live="polite" className="content-state">
-        <p>Published updates could not be loaded.</p>
-        <button className="text-button" onClick={() => void query.refetch()} type="button">
-          Try again
-        </button>
-      </div>
-    );
+    return <DataLoadError isFetching={query.isFetching} message="Published updates could not be loaded." onRetry={() => void query.refetch()} />;
   }
 
   const message =
@@ -39,7 +39,7 @@ export function HomeContent() {
     query.data?.message;
 
   if (!message) {
-    return <p className="content-state">There are no published updates yet.</p>;
+    return <p className="content-state" role="status">There are no published updates yet.</p>;
   }
 
   return (

@@ -4,7 +4,7 @@ from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path, PurePosixPath
 from urllib.parse import unquote, urlsplit
 
-from backend.app.security_headers import api_content_security_policy, legacy_content_security_policy, websocket_sources_for_origin
+from backend.app.security_headers import api_content_security_policy, code_lab_worker_content_security_policy, legacy_content_security_policy, websocket_sources_for_origin
 
 
 STATIC_ASSET_SUFFIXES = {
@@ -37,24 +37,86 @@ STATIC_ASSET_SUFFIXES = {
     ".xml",
 }
 PUBLIC_SITE_FILES = {
-    "community.html", "code-runner.html", "code-runner.js", "events.html", "ghost-terminal.js",
+    "404.html", "500.html", "code-lab-legacy.js", "community.html", "code-runner.html", "code-runner.js", "events.html", "ghost-terminal.js",
     "footer.css", "footer.js", "index.html", "join.html", "programs.html", "projects.html", "results.html", "script.js",
     "styles.css", "team.html",
 }
+PUBLIC_SITE_FILES.add("code-lab-worker.js")
 PUBLIC_SITE_DIRECTORIES = {"admin", "assets"}
 PRIVATE_SITE_ROOTS = {"backend", "docs", "frontend", "node_modules", "platform", ".git"}
+PINNED_SINGLE_ASSET_FILES = {
+    "/assets/vendor/xterm/xterm.mjs": (
+        "assets/vendor/xterm/xterm.mjs",
+        "frontend/node_modules/@xterm/xterm/lib/xterm.mjs",
+    ),
+    "/assets/vendor/xterm/xterm.css": (
+        "assets/vendor/xterm/xterm.css",
+        "frontend/node_modules/@xterm/xterm/css/xterm.css",
+    ),
+    "/assets/vendor/typescript/5.9.3/typescript.js": (
+        "assets/vendor/typescript/5.9.3/typescript.js",
+        "frontend/node_modules/typescript/lib/typescript.js",
+    ),
+}
+MONACO_ASSET_PREFIX = "/assets/vendor/monaco/vs/"
+PYODIDE_ASSET_PREFIX = "/assets/vendor/pyodide/"
+SQLJS_ASSET_PREFIX = "/assets/vendor/sqljs/"
+CODE_LAB_VENDOR_SUFFIXES = {".css", ".data", ".gif", ".js", ".json", ".mjs", ".png", ".svg", ".ttf", ".wasm", ".webp", ".woff", ".woff2", ".zip"}
 
 
 class ITClubRequestHandler(SimpleHTTPRequestHandler):
+    def translate_path(self, path):
+        request_path = urlsplit(path).path
+        if request_path in PINNED_SINGLE_ASSET_FILES:
+            site_root = Path(self.directory).resolve()
+            for candidate in PINNED_SINGLE_ASSET_FILES[request_path]:
+                resolved = (site_root / candidate).resolve()
+                if resolved.is_relative_to(site_root) and resolved.is_file():
+                    return str(resolved)
+            return str(site_root / "__missing_pinned_asset__")
+        vendor_prefix = next((prefix for prefix in (MONACO_ASSET_PREFIX, PYODIDE_ASSET_PREFIX, SQLJS_ASSET_PREFIX) if request_path.startswith(prefix)), None)
+        if vendor_prefix:
+            site_root = Path(self.directory).resolve()
+            relative = PurePosixPath(request_path[len(vendor_prefix):])
+            if not relative.parts or any(part in {"", ".", ".."} or part.startswith(".") for part in relative.parts):
+                return str(site_root / "__missing_code_lab_asset__")
+            if relative.suffix.lower() not in CODE_LAB_VENDOR_SUFFIXES or relative.suffix.lower() == ".map":
+                return str(site_root / "__missing_code_lab_asset__")
+            roots = (
+                ("assets/vendor/monaco/vs", "frontend/node_modules/monaco-editor/min/vs")
+                if vendor_prefix == MONACO_ASSET_PREFIX
+                else ("assets/vendor/pyodide", "frontend/node_modules/pyodide")
+                if vendor_prefix == PYODIDE_ASSET_PREFIX
+                else ("assets/vendor/sqljs", "frontend/node_modules/sql.js/dist")
+            )
+            for root in roots:
+                resolved_root = (site_root / root).resolve()
+                resolved = (resolved_root / Path(*relative.parts)).resolve()
+                if resolved_root.is_relative_to(site_root) and resolved.is_relative_to(resolved_root) and resolved.is_file():
+                    return str(resolved)
+            return str(site_root / "__missing_code_lab_asset__")
+        return super().translate_path(path)
+
     def _is_private_request(self, request_path):
-        if request_path == "/favicon.ico":
-            return False
+        if request_path in PINNED_SINGLE_ASSET_FILES or request_path.startswith((MONACO_ASSET_PREFIX, PYODIDE_ASSET_PREFIX, SQLJS_ASSET_PREFIX)):
+            site_root = Path(self.directory).resolve()
+            asset = Path(self.translate_path(request_path)).resolve()
+            return not asset.is_relative_to(site_root) or not asset.is_file()
         decoded_path = unquote(request_path)
         if "\\" in decoded_path:
             return True
         relative = PurePosixPath(decoded_path.lstrip("/"))
         if relative.is_absolute() or any(part in {"", ".", ".."} for part in relative.parts):
             return True
+        try:
+            site_root = Path(self.directory).resolve()
+            requested_path = Path(self.translate_path(decoded_path)).resolve()
+            if not requested_path.is_relative_to(site_root):
+                return True
+        except (OSError, ValueError, RuntimeError):
+            return True
+        if request_path == "/favicon.ico":
+            return False
         parts = relative.parts
         if not parts:
             return False
@@ -65,6 +127,26 @@ class ITClubRequestHandler(SimpleHTTPRequestHandler):
         if len(parts) == 1 and parts[0] in PUBLIC_SITE_FILES:
             return False
         return bool(relative.suffix)
+
+    def send_error(self, code, message=None, explain=None):
+        error_page = {404: "404.html", 500: "500.html"}.get(code)
+        page_path = Path(self.directory) / error_page if error_page else None
+        if page_path is None or not page_path.is_file():
+            return super().send_error(code, message, explain)
+
+        body = page_path.read_bytes()
+        original_path = self.path
+        self.path = f"/{error_page}"
+        try:
+            self.send_response(code)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+        finally:
+            self.path = original_path
+        if self.command != "HEAD":
+            self.wfile.write(body)
 
     def send_head(self):
         request_path = urlsplit(self.path).path
@@ -80,7 +162,8 @@ class ITClubRequestHandler(SimpleHTTPRequestHandler):
         if request_path == "/favicon.ico" and not requested_file.is_file():
             self.path = "/assets/logo.png"
         elif (missing_document or directory_without_index) and not is_static_asset and not is_api_request:
-            self.path = "/index.html"
+            self.send_error(404, "File not found")
+            return None
 
         return super().send_head()
 
@@ -88,14 +171,29 @@ class ITClubRequestHandler(SimpleHTTPRequestHandler):
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Referrer-Policy", "strict-origin-when-cross-origin")
         request_path = urlsplit(self.path).path
+        if request_path in {"/programs.html", "/code-runner.html"}:
+            self.send_header("Cross-Origin-Embedder-Policy", "require-corp")
+        if request_path == "/programs.html":
+            self.send_header("Cross-Origin-Opener-Policy", "same-origin")
+        if request_path == "/code-runner.js" or request_path.startswith(("/assets/vendor/pyodide/", "/assets/vendor/sqljs/")):
+            self.send_header("Cross-Origin-Resource-Policy", "cross-origin")
+        elif request_path.startswith("/assets/vendor/typescript/"):
+            self.send_header("Cross-Origin-Resource-Policy", "same-origin")
         page_path = Path(self.translate_path(request_path))
         if page_path.is_dir() and (page_path / "index.html").is_file():
             page_path = page_path / "index.html"
             request_path = f"{request_path.rstrip('/')}/index.html" if request_path != "/" else "/index.html"
-        if page_path.is_file() and page_path.suffix.lower() == ".html":
+        if request_path == "/code-lab-worker.js":
+            origin = f"http://{self.headers.get('Host', '127.0.0.1')}"
+            self.send_header("Content-Security-Policy", code_lab_worker_content_security_policy(origin))
+            self.send_header("Cross-Origin-Resource-Policy", "same-origin")
+            self.send_header("X-Frame-Options", "DENY")
+        elif page_path.is_file() and page_path.suffix.lower() == ".html":
             sandbox_runner = request_path == "/code-runner.html"
+            monaco_editor = request_path == "/programs.html"
             websocket_sources = () if sandbox_runner else websocket_sources_for_origin(f"http://{self.headers.get('Host', '127.0.0.1')}", True)
-            self.send_header("Content-Security-Policy", legacy_content_security_policy(page_path.read_bytes(), sandbox_runner, websocket_sources))
+            site_origin = f"http://{self.headers.get('Host', '127.0.0.1')}"
+            self.send_header("Content-Security-Policy", legacy_content_security_policy(page_path.read_bytes(), sandbox_runner, websocket_sources, monaco_editor, site_origin=site_origin))
             self.send_header("X-Frame-Options", "SAMEORIGIN" if sandbox_runner else "DENY")
         else:
             self.send_header("Content-Security-Policy", api_content_security_policy())
@@ -104,7 +202,7 @@ class ITClubRequestHandler(SimpleHTTPRequestHandler):
 
 
 def build_argument_parser():
-    parser = argparse.ArgumentParser(description="Serve the IT Club site with an index.html route fallback.")
+    parser = argparse.ArgumentParser(description="Serve the IT Club public site with explicit 404 responses.")
     parser.add_argument("--bind", default="127.0.0.1", help="interface to bind (default: 127.0.0.1)")
     parser.add_argument("--port", type=int, default=8080, help="port to serve on (default: 8080)")
     parser.add_argument(

@@ -67,3 +67,101 @@ jobs:
           NEXT_PUBLIC_API_BASE_URL: https://api.itclub-ci-validation.net
           NEXT_PUBLIC_LEGACY_SITE_URL: https://legacy.itclub-ci-validation.net
         run: npm --prefix frontend run build
+
+  platform:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: platform/package-lock.json
+
+      - name: Install platform dependencies
+        run: npm --prefix platform ci
+
+      - name: Lint platform frontend
+        run: npm --prefix platform run lint
+
+      - name: Type-check platform frontend
+        run: npm --prefix platform run typecheck
+
+      - name: Test platform frontend
+        run: npm --prefix platform test
+
+      - name: Audit platform dependencies
+        run: npm --prefix platform audit --audit-level=high
+
+      - name: Build platform frontend
+        env:
+          NEXT_PUBLIC_SITE_URL: https://itclub-platform-ci-validation.net
+          NEXT_PUBLIC_API_BASE_URL: https://api.itclub-platform-ci-validation.net
+        run: npm --prefix platform run build
+
+      - name: Build platform web image
+        run: docker build --file platform/apps/web/Dockerfile --tag itclub-platform-web:ci platform
+
+  integration:
+    runs-on: ubuntu-latest
+    needs: [backend]
+    env:
+      APP_ENV: development
+      APP_SECRET: ci-integration-secret-value-that-is-long-enough-123456789
+      ADMIN_USERNAME: ci-admin
+      ADMIN_PASSWORD: ci-admin-passphrase-for-docker-tests
+      ADMIN_TOTP_SECRET: ""
+      COOKIE_SECURE: "false"
+      CORS_ORIGINS: http://127.0.0.1:18001,http://localhost:18001
+      POSTGRES_DB: itclub_ci
+      POSTGRES_USER: itclub_ci
+      POSTGRES_PASSWORD: ci-compose-only-password
+      GRAFANA_ADMIN_PASSWORD: ci-grafana-only-password
+      BACKUP_SCHEDULE_ENABLED: "false"
+      E2E_ADMIN_USERNAME: ci-admin
+      E2E_ADMIN_PASSWORD: ci-admin-passphrase-for-docker-tests
+      ITCLUB_E2E_BASE_URL: http://127.0.0.1:18001
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install frontend and browser-test dependencies
+        run: npm --prefix frontend ci
+
+      - name: Prepare Compose environment file
+        run: cp backend/.env.example backend/.env
+
+      - name: Start Compose integration stack
+        run: docker compose --file docker-compose.yml up --build --detach --wait --wait-timeout 240 db cache celery-broker otel-collector prometheus grafana
+
+      - name: Apply forward database migrations
+        run: docker compose --file docker-compose.yml run --rm api alembic upgrade head
+
+      - name: Start and health-gate application services
+        run: docker compose --file docker-compose.yml up --build --detach --wait --wait-timeout 240
+
+      - name: Verify API and Prometheus readiness
+        run: |
+          curl --fail --retry 20 --retry-delay 2 http://127.0.0.1:18001/api/health/ready
+          curl --fail --retry 20 --retry-delay 2 http://127.0.0.1:19090/-/ready
+          docker compose --file docker-compose.yml exec --no-TTY api python scripts/release_smoke.py
+
+      - name: Install Chromium for responsive browser checks
+        run: npm --prefix frontend exec -- playwright install --with-deps chromium
+
+      - name: Run responsive public/admin browser checks
+        run: npm --prefix frontend run e2e
+
+      - name: Stop Compose integration stack
+        if: always()
+        run: docker compose --file docker-compose.yml down --volumes --remove-orphans

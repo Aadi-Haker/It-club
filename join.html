@@ -3,6 +3,11 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="description" content="Apply to join CCRC IT Club and connect with students building software, security, design, and AI projects." />
+  <meta property="og:type" content="website" />
+  <meta property="og:title" content="Join the IT Club" />
+  <meta property="og:description" content="Apply to join CCRC IT Club and connect with student builders." />
+  <meta name="twitter:card" content="summary" />
   <title>Become a Member — IT club</title>
   <link rel="icon" type="image/png" href="assets/logo.png" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
@@ -77,6 +82,7 @@
         <h2>Application Form</h2>
         <p class="card-desc">Please fill in accurate details so our Executive Committee can review your application.</p>
         <form class="modal-form" id="joinPageForm">
+          <label class="form-honeypot" aria-hidden="true">Website<input name="website" type="text" tabindex="-1" autocomplete="off" /></label>
           <div class="form-row-2">
             <label>Full Name *
               <input name="name" type="text" required maxlength="160" placeholder="e.g. Rohan Thapa" />
@@ -125,6 +131,8 @@
           </label>
           <button type="submit" class="btn btn-gradient btn-lg full-width">Submit Membership Application</button>
         </form>
+        <p class="selection-result" id="joinFormError" data-result="error" role="alert" hidden></p>
+        <div class="reference-panel selection-result" id="membershipSuccess" role="status" aria-live="polite" tabindex="-1" hidden></div>
       </div>
     </section>
   </main>
@@ -139,7 +147,8 @@
         <button class="modal-close" data-close-modal>&times;</button>
       </div>
       <form class="modal-form" id="registerForm">
-        <input type="hidden" id="registerEventName" name="event" />
+        <label class="form-honeypot" aria-hidden="true">Website<input name="website" type="text" tabindex="-1" autocomplete="off" /></label>
+        <input type="hidden" id="registerEventId" name="event_id" />
         <label>Full Name
           <input name="name" type="text" required maxlength="160" placeholder="Your full name" />
         </label>
@@ -162,6 +171,7 @@
           </select>
         </label>
         <button type="submit" class="btn btn-gradient full-width confirm-registration">Confirm Registration</button>
+        <p class="selection-result" id="registrationFormError" data-result="error" role="alert" hidden></p>
       </form>
     </div>
   </div>

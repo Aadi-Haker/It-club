@@ -5,6 +5,7 @@ from pathlib import Path
 from threading import Thread
 from urllib.error import HTTPError
 from urllib.request import urlopen
+import pytest
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(PROJECT_ROOT))
@@ -43,15 +44,22 @@ class TestStaticSiteRouting:
         except HTTPError as error:
             return error.code, error.headers.get_content_type(), error.read()
 
-    def test_root_and_unknown_routes_serve_the_canonical_home(self):
+    def test_root_routes_serve_home_and_unknown_pages_return_custom_404(self):
         expected = (PROJECT_ROOT / "index.html").read_bytes()
         assert b'<base href="/" />' in expected
 
-        for path in ("/", "/index.html", "/nested/section", "/nested/section/"):
+        for path in ("/", "/index.html"):
             status, content_type, body = self.get(path)
             assert status == 200
             assert content_type == "text/html"
             assert body == expected
+
+        for path in ("/nested/section", "/nested/section/"):
+            status, content_type, body = self.get(path)
+            assert status == 404
+            assert content_type == "text/html"
+            assert b"404 \xc2\xb7 PAGE NOT FOUND" in body
+            assert body != expected
 
     def test_existing_pages_assets_and_admin_entry_are_preserved(self):
         status, _, page = self.get("/events.html")
@@ -113,8 +121,42 @@ class TestStaticSiteRouting:
         status, _, _ = self.get("/missing-styles.css")
         assert status == 404
 
+    def test_custom_error_pages_are_allowlisted_and_copied_into_the_api_image(self):
+        for page, marker in (("404.html", b"PAGE NOT FOUND"), ("500.html", b"SERVICE UNAVAILABLE")):
+            status, content_type, body = self.get(f"/{page}")
+            assert status == 200
+            assert content_type == "text/html"
+            assert marker in body
+
+        dockerfile = (PROJECT_ROOT / "backend" / "Dockerfile").read_text(encoding="utf-8")
+        assert "404.html 500.html" in dockerfile
+
+    def test_internal_server_error_uses_the_custom_500_page(self):
+        class ErrorHandler(ITClubRequestHandler):
+            def do_GET(self):
+                self.send_error(500)
+
+        handler = partial(ErrorHandler, directory=build_argument_parser().parse_args([]).directory)
+        server = ThreadingHTTPServer(("127.0.0.1", 0), handler)
+        thread = Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            try:
+                with urlopen(f"http://127.0.0.1:{server.server_port}/") as response:
+                    status, headers, body = response.status, response.headers, response.read()
+            except HTTPError as error:
+                status, headers, body = error.code, error.headers, error.read()
+            assert status == 500
+            assert headers.get_content_type() == "text/html"
+            assert "default-src" in headers.get("Content-Security-Policy", "")
+            assert b"SERVICE UNAVAILABLE" in body
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=2)
+
     def test_shared_footer_assets_are_served_for_public_site_pages(self):
-        for path, content_type in (("/footer.js", "application/javascript"), ("/footer.css", "text/css")):
+        for path, content_type in (("/footer.js", "text/javascript"), ("/footer.css", "text/css")):
             status, received_type, body = self.get(path)
             assert status == 200
             assert received_type == content_type
@@ -128,6 +170,55 @@ class TestStaticSiteRouting:
             status, _, body = self.get(f"/{page}")
             assert status == 200
             assert b"script.js" in body
+
+    def test_legacy_code_lab_terminal_and_monaco_assets_are_local_and_scoped(self):
+        for path, marker in (
+            ("/code-lab-worker.js", b"runPython"),
+            ("/code-lab-legacy.js", b"switchCodeLabTab"),
+            ("/assets/vendor/xterm/xterm.mjs", b"Terminal"),
+            ("/assets/vendor/xterm/xterm.css", b".xterm"),
+            ("/assets/vendor/monaco/vs/loader.js", b"require"),
+            ("/assets/vendor/pyodide/pyodide.js", b"loadPyodide"),
+            ("/assets/vendor/sqljs/sql-wasm.js", b"initSqlJs"),
+            ("/assets/vendor/typescript/5.9.3/typescript.js", b"transpileModule"),
+        ):
+            status, _, body = self.get(path)
+            assert status == 200
+            assert marker in body
+
+        assert self.get("/assets/vendor/monaco/vs/loader.js.map")[0] == 404
+        assert self.get("/assets/vendor/typescript/5.9.3/typescript.js.map")[0] == 404
+        assert self.get("/assets/vendor/sqljs/sql-wasm.wasm")[2].startswith(b"\x00asm")
+        with urlopen(f"{self.base_url}/code-lab-worker.js") as response:
+            worker_policy = response.headers.get("Content-Security-Policy", "")
+            assert response.headers.get("Cross-Origin-Resource-Policy") == "same-origin"
+            assert "script-src 'self' 'unsafe-eval' 'wasm-unsafe-eval'" in worker_policy
+            assert f"{self.base_url}/assets/vendor/pyodide/" in worker_policy
+            assert f"{self.base_url}/assets/vendor/sqljs/" in worker_policy
+            assert "/api/" not in worker_policy
+        for path in ("/code-runner.js", "/assets/vendor/pyodide/pyodide.js", "/assets/vendor/sqljs/sql-wasm.wasm"):
+            with urlopen(f"{self.base_url}{path}") as response:
+                assert response.headers.get("Cross-Origin-Resource-Policy") == "cross-origin"
+        with urlopen(f"{self.base_url}/assets/vendor/typescript/5.9.3/typescript.js") as response:
+            assert response.headers.get("Cross-Origin-Resource-Policy") == "same-origin"
+        for path in ("/programs.html", "/code-runner.html"):
+            with urlopen(f"{self.base_url}{path}") as response:
+                assert response.headers.get("Cross-Origin-Embedder-Policy") == "require-corp"
+                assert response.headers.get("Cross-Origin-Opener-Policy") == ("same-origin" if path == "/programs.html" else None)
+        with urlopen(f"{self.base_url}/programs.html") as response:
+            policy = response.headers.get("Content-Security-Policy", "")
+            assert "style-src-attr 'unsafe-inline'" in policy
+            assert "style-src-elem 'self' https://fonts.googleapis.com 'unsafe-inline'" in policy
+            assert "font-src 'self' https://fonts.gstatic.com data:" in policy
+        with urlopen(f"{self.base_url}/") as response:
+            assert response.headers.get("Cross-Origin-Opener-Policy") is None
+            assert response.headers.get("Cross-Origin-Embedder-Policy") is None
+
+    def test_public_submission_forms_include_the_server_checked_honeypot(self):
+        for page in ("index.html", "events.html", "join.html"):
+            body = (PROJECT_ROOT / page).read_bytes()
+            assert b'name="website"' in body
+            assert b'form-honeypot' in body
 
     def test_favicon_uses_the_existing_site_logo(self):
         status, content_type, body = self.get("/favicon.ico")
@@ -144,3 +235,30 @@ class TestStaticSiteRouting:
     def test_repository_files_are_not_exposed_by_the_static_server(self):
         for path in ("/README.md", "/backend/app/main.py", "/test_itclub.db", "/.env"):
             assert self.get(path)[0] == 404
+
+    def test_public_directory_symlink_cannot_escape_site_root(self, tmp_path):
+        site_root = tmp_path / "site"
+        assets = site_root / "assets"
+        assets.mkdir(parents=True)
+        private_file = tmp_path / "private.txt"
+        private_file.write_text("private test content", encoding="utf-8")
+        try:
+            (assets / "leaked.txt").symlink_to(private_file)
+        except OSError as error:
+            pytest.skip(f"Symlink creation is unavailable: {error}")
+
+        handler = partial(ITClubRequestHandler, directory=str(site_root))
+        server = ThreadingHTTPServer(("127.0.0.1", 0), handler)
+        thread = Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            try:
+                with urlopen(f"http://127.0.0.1:{server.server_port}/assets/leaked.txt") as response:
+                    status = response.status
+            except HTTPError as error:
+                status = error.code
+            assert status == 404
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=2)

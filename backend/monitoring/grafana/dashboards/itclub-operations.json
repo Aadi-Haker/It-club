@@ -1,0 +1,22 @@
+{
+  "annotations": {"list": []},
+  "editable": false,
+  "graphTooltip": 1,
+  "panels": [
+    {"datasource":{"type":"prometheus","uid":"prometheus"},"fieldConfig":{"defaults":{"unit":"s"},"overrides":[]},"gridPos":{"h":8,"w":12,"x":0,"y":0},"id":1,"targets":[{"expr":"histogram_quantile(0.95, sum by (le, route) (rate(itclub_http_server_request_duration_seconds_bucket[5m])))","legendFormat":"p95 {{route}}"}],"title":"HTTP p95 latency","type":"timeseries"},
+    {"datasource":{"type":"prometheus","uid":"prometheus"},"fieldConfig":{"defaults":{"unit":"percentunit"},"overrides":[]},"gridPos":{"h":8,"w":12,"x":12,"y":0},"id":2,"targets":[{"expr":"sum(rate(itclub_http_requests_total{status_code=~\"5..\"}[5m])) / clamp_min(sum(rate(itclub_http_requests_total[5m])), 0.001)","legendFormat":"5xx ratio"}],"title":"HTTP error ratio","type":"timeseries"},
+    {"datasource":{"type":"prometheus","uid":"prometheus"},"fieldConfig":{"defaults":{"unit":"percentunit"},"overrides":[]},"gridPos":{"h":8,"w":8,"x":0,"y":8},"id":3,"targets":[{"expr":"sum(rate(itclub_public_cache_lookups_total{result=\"hit\"}[5m])) / clamp_min(sum(rate(itclub_public_cache_lookups_total[5m])), 0.001)","legendFormat":"cache hit ratio"}],"title":"Public cache hit ratio","type":"timeseries"},
+    {"datasource":{"type":"prometheus","uid":"prometheus"},"fieldConfig":{"defaults":{"unit":"short"},"overrides":[]},"gridPos":{"h":8,"w":8,"x":8,"y":8},"id":4,"targets":[{"expr":"itclub_db_pool_checked_out / clamp_min(itclub_db_pool_capacity, 1)","legendFormat":"{{service_name}} pool utilization"}],"title":"Database pool utilization","type":"timeseries"},
+    {"datasource":{"type":"prometheus","uid":"prometheus"},"fieldConfig":{"defaults":{"unit":"short"},"overrides":[]},"gridPos":{"h":8,"w":8,"x":16,"y":8},"id":5,"targets":[{"expr":"itclub_backup_queue_depth","legendFormat":"waiting jobs"},{"expr":"itclub_backup_queue_oldest_age_seconds","legendFormat":"oldest age (seconds)"}],"title":"Backup queue health","type":"timeseries"},
+    {"datasource":{"type":"prometheus","uid":"prometheus"},"fieldConfig":{"defaults":{"unit":"dateTimeAsIso"},"overrides":[]},"gridPos":{"h":8,"w":12,"x":0,"y":16},"id":6,"targets":[{"expr":"itclub_backup_last_success_timestamp_seconds","legendFormat":"{{kind}} latest success"}],"title":"Verified backup freshness","type":"timeseries"},
+    {"datasource":{"type":"prometheus","uid":"prometheus"},"fieldConfig":{"defaults":{"unit":"short"},"overrides":[]},"gridPos":{"h":8,"w":12,"x":12,"y":16},"id":7,"targets":[{"expr":"sum by (kind, outcome) (rate(itclub_backup_task_runs_total[15m]))","legendFormat":"{{kind}} {{outcome}}"}],"title":"Backup task outcomes","type":"timeseries"},
+    {"datasource":{"type":"prometheus","uid":"prometheus"},"fieldConfig":{"defaults":{"unit":"s"},"overrides":[]},"gridPos":{"h":8,"w":12,"x":0,"y":24},"id":8,"targets":[{"expr":"histogram_quantile(0.99, sum by (le, route) (rate(itclub_http_server_request_duration_seconds_bucket[5m])))","legendFormat":"p99 {{route}}"}],"title":"HTTP p99 latency","type":"timeseries"}
+  ],
+  "refresh": "30s",
+  "schemaVersion": 39,
+  "tags": ["itclub","operations"],
+  "time": {"from":"now-6h","to":"now"},
+  "title": "IT Club Operations",
+  "uid": "itclub-operations",
+  "version": 1
+}

@@ -3,6 +3,11 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="description" content="Explore CCRC IT Club events, projects, community programs, and membership opportunities in Lalitpur, Nepal." />
+  <meta property="og:type" content="website" />
+  <meta property="og:title" content="IT Club — Building the Next Generation of Builders" />
+  <meta property="og:description" content="Explore CCRC IT Club events, projects, community programs, and membership opportunities." />
+  <meta name="twitter:card" content="summary" />
   <base href="/" />
   <title>IT club — Building the Next Generation of Builders</title>
   <link rel="icon" type="image/png" href="assets/logo.png" />
@@ -19,7 +24,7 @@
     })();
   </script>
 </head>
-<body>
+<body class="dark-footer-page">
   <div class="bg-grid" aria-hidden="true"></div>
   <div class="glow glow-cyan" aria-hidden="true"></div>
   <div class="glow glow-purple" aria-hidden="true"></div>
@@ -69,13 +74,17 @@
 
   <main>
     <section class="hero container" id="about">
-      <h1 class="hero-title">
+      <h1 class="hero-title" data-home-content-title>
         BUILDING THE NEXT<br />
         GENERATION OF BUILDERS.
       </h1>
-      <p class="hero-subtitle">
+      <p class="hero-subtitle" data-home-content-summary>
         The Premier IT &amp; Software Development Club • Building Real-World Tech &amp; Community
       </p>
+      <p class="hero-subtitle home-content-extra" data-home-content-description hidden></p>
+      <p class="hero-subtitle home-content-extra" data-home-content-announcement hidden></p>
+      <p class="hero-subtitle home-content-extra" data-home-content-message hidden></p>
+      <img class="home-content-image" data-home-content-image alt="" hidden />
 
       <div class="badge-row">
         <a class="dev-badge interactive-badge" href="community.html">
@@ -110,7 +119,7 @@
           <div class="avatar-row"><span class="live-dot">Explore the team</span></div>
         </article>
 
-        <article class="bento-card bento-featured">
+        <article class="bento-card bento-featured" id="featuredEventCard" aria-busy="true">
           <div class="card-top">
             <div class="card-icon">
               <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
@@ -122,12 +131,14 @@
             </div>
             <span class="pill-tag">Event</span>
           </div>
-          <h3 class="card-title" id="featuredEventTitle">Loading published events…</h3>
+          <h3 class="card-title" id="featuredEventTitle" aria-live="polite">Loading published events…</h3>
+          <div class="featured-event-skeleton" id="featuredEventSkeleton" aria-hidden="true"><span class="skeleton-pulse skeleton-line skeleton-line-wide"></span><span class="skeleton-pulse skeleton-line"></span></div>
           <p class="card-desc" id="featuredEventSummary">Events shown here come from the club schedule.</p>
           <div class="countdown-row">
             <span class="mono" id="featuredEventDate" aria-live="polite"></span>
             <a href="events.html" class="btn btn-dark btn-sm">View event schedule</a>
             <button class="btn btn-gradient btn-register-prominent" id="featuredEventRegister" hidden>Register Now</button>
+            <button type="button" class="btn btn-dark btn-sm" id="featuredEventRetry" hidden>Try again</button>
           </div>
         </article>
 
@@ -158,7 +169,7 @@
       <div class="team-grid">
         <article class="team-card" data-group="BOD">
           <div class="team-photo-wrap">
-            <img src="assets/team/deepshan-bhatta.jpeg" alt="Deepshan Bhatta" class="team-photo" />
+            <picture><source srcset="assets/team/deepshan-bhatta.webp" type="image/webp" /><img src="assets/team/deepshan-bhatta.jpeg" alt="Deepshan Bhatta" class="team-photo" loading="lazy" decoding="async" width="1080" height="1350" /></picture>
             <div class="team-avatar" aria-hidden="true"><svg viewBox="0 0 24 24" width="44" height="44" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M20 21a8 8 0 0 0-16 0"></path><circle cx="12" cy="7" r="4"></circle></svg></div>
           </div>
           <h3>Deepshan Bhatta</h3>
@@ -168,17 +179,17 @@
 
         <article class="team-card" data-group="BOD">
           <div class="team-photo-wrap">
-            <img src="assets/team/christina-poudel.jpeg" alt="" class="team-photo" />
+            <picture><source srcset="assets/team/christina-poudel.webp" type="image/webp" /><img src="assets/team/christina-poudel.jpeg" alt="Christina Poudel" class="team-photo" loading="lazy" decoding="async" width="1080" height="1350" /></picture>
             <div class="team-avatar" aria-hidden="true"><svg viewBox="0 0 24 24" width="44" height="44" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M20 21a8 8 0 0 0-16 0"></path><circle cx="12" cy="7" r="4"></circle></svg></div>
           </div>
-          <h3>Christina Boudel</h3>
+          <h3>Christina Poudel</h3>
           <span class="team-role">Vice President • IT club</span>
           <p>Official IT club leadership &amp; committee member.</p>
         </article>
 
         <article class="team-card" data-group="BOD">
           <div class="team-photo-wrap">
-            <img src="assets/team/sarbesh-mishra.jpeg" alt="Sarbesh Mishra" class="team-photo" />
+            <picture><source srcset="assets/team/sarbesh-mishra.webp" type="image/webp" /><img src="assets/team/sarbesh-mishra.jpeg" alt="Sarbesh Mishra" class="team-photo" loading="lazy" decoding="async" width="1080" height="1350" /></picture>
             <div class="team-avatar" aria-hidden="true"><svg viewBox="0 0 24 24" width="44" height="44" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M20 21a8 8 0 0 0-16 0"></path><circle cx="12" cy="7" r="4"></circle></svg></div>
           </div>
           <h3>Sarbesh Mishra</h3>
@@ -188,7 +199,7 @@
 
         <article class="team-card" data-group="Executive">
           <div class="team-photo-wrap">
-            <img src="assets/team/aayush-adhikari.jpeg" alt="Aayush Adhikari" class="team-photo" />
+            <picture><source srcset="assets/team/aayush-adhikari.webp" type="image/webp" /><img src="assets/team/aayush-adhikari.jpeg" alt="Aayush Adhikari" class="team-photo" loading="lazy" decoding="async" width="1080" height="1350" /></picture>
             <div class="team-avatar" aria-hidden="true"><svg viewBox="0 0 24 24" width="44" height="44" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M20 21a8 8 0 0 0-16 0"></path><circle cx="12" cy="7" r="4"></circle></svg></div>
           </div>
           <h3>Aayush Adhikari</h3>
@@ -198,7 +209,7 @@
 
         <article class="team-card" data-group="BOD">
           <div class="team-photo-wrap">
-            <img src="assets/team/sonu-mishra.jpeg" alt="Sonu Mishra" class="team-photo" />
+            <picture><source srcset="assets/team/sonu-mishra.webp" type="image/webp" /><img src="assets/team/sonu-mishra.jpeg" alt="Sonu Mishra" class="team-photo" loading="lazy" decoding="async" width="1080" height="1350" /></picture>
             <div class="team-avatar" aria-hidden="true"><svg viewBox="0 0 24 24" width="44" height="44" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M20 21a8 8 0 0 0-16 0"></path><circle cx="12" cy="7" r="4"></circle></svg></div>
           </div>
           <h3>Sonu Mishra</h3>
@@ -224,16 +235,21 @@
     </section>
   </main>
 
+  <div class="reference-panel selection-result" id="registrationSuccess" role="status" aria-live="polite" tabindex="-1" hidden></div>
+
   <section class="section container" id="contact">
     <div class="form-page-card">
       <h2>Contact the IT Club</h2>
       <p class="card-desc">Send a message to the club team. Your message will be stored for administrator follow-up.</p>
       <form class="modal-form" id="contactPageForm">
+        <label class="form-honeypot" aria-hidden="true">Website<input name="website" type="text" tabindex="-1" autocomplete="off" /></label>
         <div class="form-row-2"><label>Full Name *<input name="name" required maxlength="160" /></label><label>Email *<input name="email" type="email" required /></label></div>
         <label>Subject *<input name="subject" required maxlength="160" /></label>
         <label>Message *<textarea name="message" rows="4" required maxlength="5000"></textarea></label>
         <button type="submit" class="btn btn-gradient btn-lg full-width">Send Message</button>
       </form>
+      <p class="selection-result" id="contactFormError" data-result="error" role="alert" hidden></p>
+      <div class="reference-panel selection-result" id="contactSuccess" role="status" aria-live="polite" tabindex="-1" hidden></div>
     </div>
   </section>
 
@@ -247,7 +263,8 @@
         <button class="modal-close" data-close-modal>&times;</button>
       </div>
       <form class="modal-form" id="registerForm">
-        <input type="hidden" id="registerEventName" name="event" />
+        <label class="form-honeypot" aria-hidden="true">Website<input name="website" type="text" tabindex="-1" autocomplete="off" /></label>
+        <input type="hidden" id="registerEventId" name="event_id" />
         <label>Full Name
           <input name="name" type="text" required maxlength="160" placeholder="Your full name" />
         </label>
@@ -270,6 +287,7 @@
           </select>
         </label>
         <button type="submit" class="btn btn-gradient full-width confirm-registration">Confirm Registration</button>
+        <p class="selection-result" id="registrationFormError" data-result="error" role="alert" hidden></p>
       </form>
     </div>
   </div>

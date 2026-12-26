@@ -1,4 +1,4 @@
-const rbacApiBase=['localhost','127.0.0.1'].includes(location.hostname.toLowerCase())?`${location.protocol}//${location.hostname}:18000`:'',rbacConfiguredApiBase=typeof window.ITCLUB_API_BASE==='string'?window.ITCLUB_API_BASE:rbacApiBase,RBAC_API=rbacConfiguredApiBase.replace(/\/+$/,'');
+const rbacApiBase=['localhost','127.0.0.1'].includes(location.hostname.toLowerCase())?`${location.protocol}//${location.hostname}:${['3000','8080'].includes(location.port)?'18001':(location.port||'18001')}`:'',rbacConfiguredApiBase=typeof window.ITCLUB_API_BASE==='string'?window.ITCLUB_API_BASE:rbacApiBase,RBAC_API=rbacConfiguredApiBase.replace(/\/+$/,'');
 const rbacPermissionByLabel={
   Overview:'overview:read',
   'Membership applications':'submissions:read',
@@ -48,6 +48,7 @@ function filterRecordActions(){
   document.querySelectorAll('#content tbody tr').forEach(row=>{
     const kind=row.cells[1]?.textContent?.trim();
     if(!permissions.has(updatePermission[kind]))row.querySelectorAll('[data-status]').forEach(button=>button.remove());
+    if(kind==='content'&&!permissions.has('content:publish'))row.querySelectorAll('[data-status="published"]').forEach(button=>button.remove());
     if(!permissions.has(deletePermission[kind]))row.querySelectorAll('[data-delete]').forEach(button=>button.remove());
   });
 }

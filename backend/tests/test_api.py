@@ -7,24 +7,35 @@ import subprocess
 import sys
 import tempfile
 import zlib
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 import pytest
 from fastapi import HTTPException
 from starlette.requests import Request
-from sqlalchemy import select
+from sqlalchemy import event as sqlalchemy_event, select
 from sqlalchemy.exc import SQLAlchemyError
 os.environ['APP_ENV']='test'
 os.environ['APP_SECRET']='test-secret-key-that-is-long-enough-123456789'
 os.environ['ADMIN_USERNAME']='admin'
 os.environ['ADMIN_PASSWORD']='test-password-that-is-long-enough'
+os.environ['CORS_ORIGINS']='http://127.0.0.1:8080,http://localhost:8080,http://127.0.0.1:3000,http://localhost:3000'
+os.environ['REDIS_URL']=''
+os.environ['OTEL_EXPORTER_OTLP_ENDPOINT']=''
+os.environ['OTEL_SERVICE_NAME']='itclub-test-api'
 PROJECT_ROOT=Path(__file__).resolve().parents[2]
 test_database_directory = tempfile.TemporaryDirectory(prefix='itclub-tests-')
 test_database_path = Path(test_database_directory.name) / 'test_itclub.db'
 os.environ['DATABASE_URL']=f"sqlite:///{test_database_path.as_posix()}"
 os.environ['COOKIE_SECURE']='false'
-from fastapi.testclient import TestClient
-from app.main import AdminSession, ApiRequestSizeLimitMiddleware, Base, MAX_MEDIA_REQUEST_BYTES, Record, SessionLocal, app, engine, login_rate_limit, MediaRequestSizeLimitMiddleware, RateLimiter
+from fastapi.testclient import TestClient as FastAPITestClient
+from app.main import AdminSession, ApiRequestSizeLimitMiddleware, BackupRun, Base, MAX_MEDIA_REQUEST_BYTES, Record, SessionLocal, app, engine, login_rate_limit, MediaRequestSizeLimitMiddleware, RateLimiter
+
+class TestClient(FastAPITestClient):
+    def __init__(self,*args,**kwargs):
+        headers=dict(kwargs.pop('headers',{}) or {})
+        if not any(key.lower()=='origin' for key in headers): headers['Origin']='http://127.0.0.1:8080'
+        super().__init__(*args,headers=headers,**kwargs)
 
 @pytest.fixture(autouse=True)
 def isolate_api_rate_limit_state(monkeypatch):
@@ -54,8 +65,9 @@ def test_public_site_routes_preserve_api_docs_and_hide_private_paths():
     assert client.get('/footer.css').status_code==200
     assert client.get('/assets/not-found.css').status_code==404
 
-    fallback=client.get('/clubs/future')
-    assert fallback.status_code==200 and fallback.content==(PROJECT_ROOT/'index.html').read_bytes()
+    fallback=client.get('/clubs/future',headers={'Accept':'text/html'})
+    assert fallback.status_code==404 and b'Page not found' in fallback.content
+    assert fallback.content!=(PROJECT_ROOT/'index.html').read_bytes()
 
     admin=client.get('/admin/')
     assert admin.status_code==200 and b'Admin Console' in admin.content
@@ -67,6 +79,18 @@ def test_public_site_routes_preserve_api_docs_and_hide_private_paths():
 
 def test_health():
     r=client.get('/api/health'); assert r.status_code==200 and r.json()['status']=='ok'
+    assert client.get('/api/health/live').json()=={'status':'ok','service':'it-club-api'}
+    assert client.get('/api/health/ready').json()['status']=='ok'
+
+def test_release_smoke_validator_accepts_only_safe_public_projections():
+    from scripts.release_smoke import validate_payload
+    validate_payload('/api/health/live',{'status':'ok','service':'it-club-api'})
+    validate_payload('/api/public/events',[{'id':'public-id','title':'Event','status':'published'}])
+    validate_payload('/api/public/site-settings',{'facebook_url':'https://facebook.com/itclub'})
+    with pytest.raises(RuntimeError):
+        validate_payload('/api/public/events',[{'id':'public-id','email':'private@example.com'}])
+    with pytest.raises(RuntimeError):
+        validate_payload('/api/public/site-settings',{'private_key':'value'})
 
 def test_native_ghost_terminal_launcher_is_disabled_in_test_environment():
     assert client.post('/api/local/ghost-terminal').status_code==404
@@ -191,13 +215,55 @@ def test_health_reports_redis_unavailability_without_leaking_details(monkeypatch
     assert error.value.status_code==503
     assert error.value.detail=='Service temporarily unavailable'
 def test_membership_submission():
-    r=client.post('/api/public/memberships',json={'name':'Test Member','email':'test@example.com','data':{'interest':'Web Development','class':'Bachelor','section':'A','stream':'Science'}})
+    r=client.post('/api/public/memberships',json={'name':'Test Member','email':'test@example.com','data':{'phone':'+977 9812345678','interest':'Web Development','motivation':'I want to learn and build with the club.','class':'Bachelor','section':'A','stream':'Science'}})
     assert r.status_code==200 and r.json()['id'] and r.json()['status']=='new'
+
+@pytest.mark.parametrize('missing_field',['phone','interest','motivation'])
+def test_membership_rejects_missing_join_fields(missing_field):
+    data={'phone':'+977 9812345678','class':'Bachelor','section':'A','stream':'Science',
+          'interest':'Web Development','motivation':'I want to learn and build with the club.'}
+    data.pop(missing_field)
+
+    response=client.post('/api/public/memberships',json={
+        'name':'Validation Student','email':f'missing-{missing_field}@example.com','data':data,
+    })
+
+    assert response.status_code==422
+
+@pytest.mark.parametrize('data',[
+    {'subject':'   ','message':'Please contact me.'},
+    {'subject':'Question','message':'   '},
+])
+def test_contact_rejects_blank_subject_or_message(data):
+    response=client.post('/api/public/contacts',json={
+        'name':'Contact Student','email':'contact-validation@example.com','data':data,
+    })
+
+    assert response.status_code==422
+
+def test_public_submission_honeypot_rejects_without_persisting():
+    response=client.post('/api/public/memberships',json={
+        'name':'Bot Submission','email':'bot@example.com','website':'https://spam.example',
+        'data':{'phone':'+977 9812345678','class':'Bachelor','section':'A','stream':'Science',
+                'interest':'Web Development','motivation':'I want to learn and build with the club.'},
+    })
+
+    assert response.status_code==400
+    with SessionLocal() as session:
+        assert session.scalar(select(Record).where(Record.email=='bot@example.com')) is None
+
+def test_unknown_html_page_returns_the_custom_404_instead_of_the_homepage():
+    response=client.get('/not-a-real-page',headers={'Accept':'text/html'})
+
+    assert response.status_code==404
+    assert 'Page not found' in response.text
+    assert response.text!=(PROJECT_ROOT/'index.html').read_text(encoding='utf-8')
+    assert 'Content-Security-Policy' in response.headers
 
 def create_selection_record(name, email, class_name, section, status):
     response=client.post('/api/public/memberships',json={
         'name':name,'email':email,
-        'data':{'class':class_name,'section':section,'stream':'Science'},
+        'data':{'phone':'+977 9812345678','interest':'Web Development','motivation':'I want to learn and build with the club.','class':class_name,'section':section,'stream':'Science'},
     })
     assert response.status_code==200
     with SessionLocal() as session:
@@ -233,6 +299,49 @@ def test_selection_checker_reports_existing_application_status(status,expected_r
 
     assert response.status_code==200
     assert response.json()=={'result':expected_result,'message':expected_message}
+
+@pytest.mark.parametrize(('status','expected_result'), [
+    ('selected','selected'),
+    ('not_selected','not_selected'),
+])
+def test_selection_checker_accepts_canonical_membership_statuses(status,expected_result):
+    reference=create_selection_record('Canonical Student',f'canonical-{status}@example.com','Class 12','B',status)
+
+    response=check_selection(reference)
+
+    assert response.status_code==200
+    assert response.json()['result']==expected_result
+
+def test_admin_record_statuses_follow_per_kind_lifecycles():
+    login=client.post('/api/auth/login',json={'username':'admin','password':'test-password-that-is-long-enough'})
+    assert login.status_code==200
+    headers={'X-CSRF-Token':client.cookies.get('itclub_csrf'),'Origin':'http://127.0.0.1:8080'}
+    lifecycles={
+        'membership':(['new','reviewing','selected','not_selected'],'published'),
+        'registration':(['new','approved','rejected'],'reviewing'),
+        'contact':(['new','read','replied'],'approved'),
+        'event':(['draft','published','completed','cancelled'],'rejected'),
+        'project':(['draft','published','archived'],'cancelled'),
+        'team':(['draft','published','archived'],'approved'),
+        'content':(['draft','published','archived'],'replied'),
+    }
+
+    for kind,(statuses,invalid_status) in lifecycles.items():
+        with SessionLocal() as session:
+            record=Record(kind=kind,status=statuses[0],name=f'{kind} lifecycle',payload={})
+            session.add(record)
+            session.commit()
+            record_id=record.id
+
+        for status in statuses[1:]:
+            response=client.patch(f'/api/admin/records/{record_id}',json={'status':status},headers=headers)
+            assert response.status_code==200, f'{kind} should accept {status}: {response.text}'
+            assert response.json()['status']==status
+
+        invalid=client.patch(f'/api/admin/records/{record_id}',json={'status':invalid_status},headers=headers)
+        assert invalid.status_code==422, f'{kind} should reject {invalid_status}'
+        with SessionLocal() as session:
+            assert session.get(Record,record_id).status==statuses[-1]
 
 def test_selection_checker_handles_missing_records_and_blank_fields():
     missing=check_selection('A'*32)
@@ -276,9 +385,191 @@ def test_registration_requires_academic_details():
     r=client.post('/api/public/registrations',json={'name':'Test Member','email':'missing-fields@example.com','data':{'event':'Test Event'}})
     assert r.status_code==422
 
+def create_registration_event(status='published',registration_open=True):
+    payload={} if registration_open is None else {'registration_open':registration_open}
+    with SessionLocal() as session:
+        event=Record(kind='event',status=status,name='Registration Test Event',payload=payload)
+        session.add(event)
+        session.commit()
+        session.refresh(event)
+        return event.public_id
+
+def registration_payload(event_id,email='event-student@example.com'):
+    return {'name':'Event Student','email':email,'data':{
+        'event_id':event_id,'class':'Class 12','section':'A','stream':'Science',
+    }}
+
+def test_registration_guard_is_atomic_per_normalized_email_and_event():
+    from app.main import RegistrationEmailGuard
+    from sqlalchemy.exc import IntegrityError
+
+    first_event=create_registration_event()
+    second_event=create_registration_event()
+    with SessionLocal() as session:
+        session.add(RegistrationEmailGuard(email_normalized='student@example.com',event_public_id=first_event))
+        session.commit()
+    with SessionLocal() as session:
+        session.add(RegistrationEmailGuard(email_normalized='student@example.com',event_public_id=second_event))
+        session.commit()
+    with SessionLocal() as session:
+        session.add(RegistrationEmailGuard(email_normalized='student@example.com',event_public_id=first_event))
+        with pytest.raises(IntegrityError):
+            session.commit()
+
+def test_registration_guard_conflict_returns_duplicate_response():
+    from app.main import RegistrationEmailGuard
+
+    event_id=create_registration_event()
+    with SessionLocal() as session:
+        session.add(RegistrationEmailGuard(email_normalized='event-student@example.com',event_public_id=event_id))
+        session.commit()
+
+    response=client.post('/api/public/registrations',json=registration_payload(event_id))
+
+    assert response.status_code==409
+
+def test_registration_delete_releases_guard_for_a_new_submission():
+    from app.main import RegistrationEmailGuard
+
+    event_id=create_registration_event()
+    registered=client.post('/api/public/registrations',json=registration_payload(event_id,'delete-guard@example.com'))
+    assert registered.status_code==200
+    with SessionLocal() as session:
+        record_id=session.scalar(select(Record.id).where(Record.public_id==registered.json()['id']))
+
+    with TestClient(app) as admin_client:
+        login=admin_client.post('/api/auth/login',json={'username':'admin','password':'test-password-that-is-long-enough'})
+        assert login.status_code==200
+        headers={'X-CSRF-Token':admin_client.cookies.get('itclub_csrf'),'Origin':'http://127.0.0.1:8080'}
+        deleted=admin_client.delete(f'/api/admin/records/{record_id}',headers=headers)
+        assert deleted.status_code==200
+
+    with SessionLocal() as session:
+        assert session.get(RegistrationEmailGuard,{'email_normalized':'delete-guard@example.com','event_public_id':event_id}) is None
+    assert client.post('/api/public/registrations',json=registration_payload(event_id,'delete-guard@example.com')).status_code==200
+
+@pytest.mark.parametrize(('event_status','registration_open'), [
+    ('draft',True),
+    ('completed',True),
+    ('published',False),
+    ('published',None),
+])
+def test_registration_rejects_unpublished_or_closed_events(event_status,registration_open):
+    event_id=create_registration_event(event_status,registration_open)
+
+    response=client.post('/api/public/registrations',json=registration_payload(event_id))
+
+    assert response.status_code==409
+
+def test_registration_requires_a_known_public_event_id():
+    response=client.post('/api/public/registrations',json=registration_payload('F'*32))
+
+    assert response.status_code==404
+
+def test_registration_uses_public_event_id_and_rejects_repeat_email():
+    event_id=create_registration_event()
+    first=client.post('/api/public/registrations',json=registration_payload(event_id,'Student@Example.com'))
+    repeated=client.post('/api/public/registrations',json=registration_payload(event_id,'student@example.com'))
+
+    assert first.status_code==200
+    assert repeated.status_code==409
+    with SessionLocal() as session:
+        record=session.scalar(select(Record).where(Record.public_id==first.json()['id']))
+        assert record.payload['event_id']==event_id
+        assert 'event' not in record.payload
+
+def test_membership_rejects_case_normalized_duplicate_email():
+    application={'name':'Duplicate Test','data':{'phone':'+977 9812345678','interest':'Web Development','motivation':'I want to learn and build with the club.','class':'Class 12','section':'A','stream':'Science'}}
+    first=client.post('/api/public/memberships',json={**application,'email':'Student@Example.com'})
+    repeated=client.post('/api/public/memberships',json={**application,'email':'student@example.com'})
+
+    assert first.status_code==200
+    assert repeated.status_code==409
+
+def test_concurrent_membership_submissions_create_only_one_application():
+    application={'name':'Concurrent Test','email':'concurrent@example.com','data':{'phone':'+977 9812345678','interest':'Web Development','motivation':'I want to learn and build with the club.','class':'Class 12','section':'A','stream':'Science'}}
+
+    def submit():
+        with TestClient(app) as public_client:
+            return public_client.post('/api/public/memberships',json=application).status_code
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        statuses=list(pool.map(lambda _:submit(),range(2)))
+
+    assert sorted(statuses)==[200,409]
+
+def test_footer_settings_are_super_admin_only_and_public_projection_is_sanitized():
+    with TestClient(app) as anonymous_client:
+        assert anonymous_client.get('/api/super-admin/site-settings').status_code==401
+        assert anonymous_client.put('/api/super-admin/site-settings',json={'facebook_url':'https://facebook.com/itclub'}).status_code==401
+
+    login=client.post('/api/auth/login',json={'username':'admin','password':'test-password-that-is-long-enough'})
+    assert login.status_code==200
+    csrf_token=client.cookies.get('itclub_csrf')
+    assert client.get('/api/super-admin/site-settings').json()=={
+        'facebook_url':'','instagram_url':'','discord_url':'','newsletter_url':'',
+    }
+    assert client.put('/api/super-admin/site-settings',json={'facebook_url':'https://facebook.com/itclub'}).status_code==403
+    assert client.put('/api/super-admin/site-settings',json={'facebook_url':'https://facebook.com/itclub'},headers={'X-CSRF-Token':csrf_token,'Origin':''}).status_code==403
+
+    headers={'X-CSRF-Token':csrf_token,'Origin':'http://127.0.0.1:8080'}
+    configured={
+        'facebook_url':'https://www.facebook.com/itclubccrc',
+        'instagram_url':'https://www.instagram.com/itclubccrc',
+        'discord_url':'https://discord.gg/itclubccrc',
+        'newsletter_url':'https://newsletter.example.com/subscribe',
+    }
+    update=client.put('/api/super-admin/site-settings',json=configured,headers=headers)
+    assert update.status_code==200
+    assert update.json()==configured
+    public=client.get('/api/public/site-settings')
+    assert public.status_code==200
+    assert public.headers['cache-control']=='no-store'
+    assert public.json()==configured
+    assert set(public.json())=={'facebook_url','instagram_url','discord_url','newsletter_url'}
+
+    clear=client.put('/api/super-admin/site-settings',json={'discord_url':''},headers=headers)
+    assert clear.status_code==200
+    assert 'discord_url' not in client.get('/api/public/site-settings').json()
+    client.put('/api/super-admin/site-settings',json={key:'' for key in configured},headers=headers)
+
+def test_footer_settings_reject_unsafe_or_unofficial_destinations():
+    login=client.post('/api/auth/login',json={'username':'admin','password':'test-password-that-is-long-enough'})
+    assert login.status_code==200
+    headers={'X-CSRF-Token':client.cookies.get('itclub_csrf'),'Origin':'http://127.0.0.1:8080'}
+    invalid_destinations=[
+        {'facebook_url':'http://facebook.com/itclub'},
+        {'facebook_url':'https://facebook.com.attacker.example/itclub'},
+        {'instagram_url':'javascript:alert(1)'},
+        {'discord_url':'https://user:password@discord.gg/itclub'},
+        {'newsletter_url':'https://127.0.0.1/subscribe'},
+        {'newsletter_url':'https://localhost/subscribe'},
+    ]
+    for payload in invalid_destinations:
+        response=client.put('/api/super-admin/site-settings',json=payload,headers=headers)
+        assert response.status_code==422, payload
+
+def test_regular_admin_cannot_read_or_update_footer_settings():
+    from app.main import RbacAccount, password_hash
+
+    username='footer-settings-admin'
+    password='footer-settings-password-12345'
+    with SessionLocal() as session:
+        session.add(RbacAccount(username=username,role='admin',password_salt='',password_digest=password_hash(password),
+                                active=True,permissions=[],created_by='test'))
+        session.commit()
+    with TestClient(app) as admin_client:
+        login=admin_client.post('/api/auth/login',json={'username':username,'password':password})
+        assert login.status_code==200
+        assert admin_client.get('/api/super-admin/site-settings').status_code==403
+        headers={'X-CSRF-Token':admin_client.cookies.get('itclub_csrf'),'Origin':'http://127.0.0.1:8080'}
+        response=admin_client.put('/api/super-admin/site-settings',json={'facebook_url':'https://facebook.com/itclub'},headers=headers)
+        assert response.status_code==403
+
 def test_admin_routes_require_authentication():
-    assert client.get('/api/admin/overview').status_code==401
-    assert client.get('/api/admin/records/membership').status_code==401
+    with TestClient(app) as anonymous_client:
+        assert anonymous_client.get('/api/admin/overview').status_code==401
+        assert anonymous_client.get('/api/admin/records/membership').status_code==401
 
 def test_admin_and_auth_responses_are_never_cached(monkeypatch):
     monkeypatch.setattr('app.main.rate_limiter',RateLimiter())
@@ -298,6 +589,51 @@ def test_admin_and_auth_responses_are_never_cached(monkeypatch):
         overview=isolated_client.get('/api/admin/overview')
         assert overview.status_code==200
         assert overview.headers['cache-control']=='private, no-store'
+
+        for path in ('/api/super-admin/accounts','/api/super-admin/audit','/api/member/workspace','/api/member/drafts'):
+            protected_response=isolated_client.get(path)
+            assert protected_response.status_code==200
+            assert protected_response.headers['cache-control']=='private, no-store'
+
+def test_cors_preflight_allows_only_declared_settings_write_method():
+    response=client.options('/api/super-admin/site-settings',headers={
+        'Origin':'http://127.0.0.1:8080',
+        'Access-Control-Request-Method':'PUT',
+        'Access-Control-Request-Headers':'content-type,x-csrf-token',
+    })
+
+    assert response.status_code==200
+    assert 'PUT' in response.headers['access-control-allow-methods']
+
+def test_login_and_public_submission_reject_untrusted_origins():
+    invalid_login=client.post('/api/auth/login',json={'username':'admin','password':'test-password-that-is-long-enough'},headers={'Origin':'https://attacker.example'})
+    assert invalid_login.status_code==403
+    public_submission=client.post('/api/public/contacts',json={'name':'Visitor','email':'visitor@example.com','data':{'message':'test'}},headers={'Origin':'https://attacker.example'})
+    assert public_submission.status_code==403
+
+def test_login_accepts_same_origin_ephemeral_loopback_port_only_in_development(monkeypatch):
+    from app import main
+    origin='http://127.0.0.1:18010'
+    monkeypatch.setattr(main,'APP_ENV','development')
+    monkeypatch.setattr(main,'cors_origins',['http://127.0.0.1:8080'])
+
+    with TestClient(app,base_url=origin,headers={'Origin':origin}) as local_client:
+        local_login=local_client.post('/api/auth/login',json={'username':'admin','password':'test-password-that-is-long-enough'})
+        other_loopback_host=local_client.post(
+            '/api/auth/login',json={'username':'admin','password':'test-password-that-is-long-enough'},
+            headers={'Origin':'http://localhost:18010'},
+        )
+
+        assert local_login.status_code==200
+        assert other_loopback_host.status_code==403
+
+        monkeypatch.setattr(main,'APP_ENV','production')
+        production_login=local_client.post(
+            '/api/auth/login',json={'username':'admin','password':'test-password-that-is-long-enough'},
+            headers={'Origin':origin},
+        )
+
+        assert production_login.status_code==403
 
 def test_admin_login_and_csrf_protected_logout():
     login=client.post('/api/auth/login',json={'username':'admin','password':'test-password-that-is-long-enough'})
@@ -324,7 +660,7 @@ def test_admin_mutations_require_an_allowed_origin_even_with_csrf_token(monkeypa
             headers={'X-CSRF-Token':csrf_token,'Origin':'https://attacker.example'},
         )
         missing_origin=isolated_client.post(
-            '/api/admin/records/event',json=payload,headers={'X-CSRF-Token':csrf_token},
+            '/api/admin/records/event',json=payload,headers={'X-CSRF-Token':csrf_token,'Origin':''},
         )
         allowed_origin=isolated_client.post(
             '/api/admin/records/event',json=payload,
@@ -373,7 +709,7 @@ def test_public_events_only_expose_published_safe_fields():
     assert response.status_code==200
     events=response.json()
     event=next(item for item in events if item['id']==published.json()['reference'])
-    assert event=={'id':published.json()['reference'],'title':'Public event','description':'Open event','date':'2027-01-18','location':'Main Auditorium','status':'published','registration_open':True}
+    assert event=={'id':published.json()['reference'],'title':'Public event','description':'Open event','date':'2027-01-18','location':'Main Auditorium','status':'published','registration_open':True,'image':'','order':0}
     assert draft.json()['reference'] not in {item['id'] for item in events}
     assert client.get('/api/public/events?limit=0').status_code==422
     assert client.post('/api/auth/logout',headers=headers).status_code==200
@@ -390,10 +726,498 @@ def test_public_content_does_not_expose_unapproved_payload_fields():
     assert response.status_code==200
     assert response.json()=={'title':'Welcome','summary':'Public announcement'}
 
+def test_published_project_and_team_projections_exclude_drafts_and_private_fields():
+    with TestClient(app) as admin, TestClient(app) as anonymous:
+        assert login_with(admin,'admin','test-password-that-is-long-enough').status_code==200
+        headers=csrf_headers(admin)
+        project=admin.post('/api/admin/records/project',json={
+            'title':'Preview-safe project','status':'published',
+            'data':{'description':'Visible project copy','category':'Web','url':'https://example.org/project','image':'/assets/logo.png','order':4,'private_key':'never public'},
+        },headers=headers)
+        draft_team=admin.post('/api/admin/records/team',json={
+            'title':'Draft member','status':'draft','data':{'role':'Developer','bio':'Private until published','email':'private@example.org'},
+        },headers=headers)
+        team=admin.post('/api/admin/records/team',json={
+            'title':'Published member','status':'published','data':{'role':'President','bio':'Public bio','group':'BOD','order':2,'email':'private@example.org'},
+        },headers=headers)
+        assert project.status_code==200 and draft_team.status_code==200 and team.status_code==200
+
+        projects=anonymous.get('/api/public/projects')
+        members=anonymous.get('/api/public/team')
+        assert projects.status_code==200
+        assert members.status_code==200
+        public_project=next(item for item in projects.json() if item['id']==project.json()['reference'])
+        public_member=next(item for item in members.json() if item['id']==team.json()['reference'])
+        assert public_project=={
+            'id':project.json()['reference'],'title':'Preview-safe project','image':'/assets/logo.png','order':4,
+            'description':'Visible project copy','category':'Web','url':'https://example.org/project',
+        }
+        assert public_member=={
+            'id':team.json()['reference'],'title':'Published member','image':'','order':2,
+            'role':'President','bio':'Public bio','group':'BOD',
+        }
+        assert draft_team.json()['reference'] not in {item['id'] for item in members.json()}
+        assert all('email' not in item and 'private_key' not in item for item in [*projects.json(),*members.json()])
+
+def test_admin_content_writes_validate_public_fields_and_allow_title_updates():
+    with TestClient(app) as admin:
+        assert login_with(admin,'admin','test-password-that-is-long-enough').status_code==200
+        headers=csrf_headers(admin)
+        invalid_image=admin.post('/api/admin/records/project',json={
+            'title':'Unsafe image','status':'draft','data':{'image':'javascript:alert(1)'},
+        },headers=headers)
+        invalid_order=admin.post('/api/admin/records/event',json={
+            'title':'Invalid order','status':'draft','data':{'order':'first'},
+        },headers=headers)
+        assert invalid_image.status_code==422
+        assert invalid_order.status_code==422
+
+        created=admin.post('/api/admin/records/content',json={
+            'title':'Original homepage title','status':'draft','data':{'slug':'preview-only-draft','title':'Draft title','summary':'Draft summary'},
+        },headers=headers)
+        assert created.status_code==200
+        assert admin.get('/api/public/content/preview-only-draft').status_code==404
+        updated=admin.patch(f"/api/admin/records/{created.json()['id']}",json={
+            'name':'Updated homepage title','data':{'slug':'preview-only-draft','title':'Published title','summary':'Updated summary'},'status':'published',
+        },headers=headers)
+        assert updated.status_code==200
+        assert updated.json()['name']=='Updated homepage title'
+        assert admin.get('/api/public/content/preview-only-draft').json()=={'title':'Published title','summary':'Updated summary'}
+
+def test_admin_preview_route_is_super_admin_only_and_public_routes_remain_unframeable():
+    with TestClient(app) as anonymous:
+        assert anonymous.get('/admin/preview/index.html').status_code==401
+
+    with TestClient(app) as admin:
+        assert login_with(admin,'admin','test-password-that-is-long-enough').status_code==200
+        preview=admin.get('/admin/preview/events.html')
+        assert preview.status_code==200
+        assert b'<base href="/">' in preview.content
+        assert preview.headers['x-frame-options']=='SAMEORIGIN'
+        assert "frame-ancestors 'self'" in preview.headers['content-security-policy']
+        preview_image_policy=preview.headers['content-security-policy'].split('img-src ',1)[1].split(';',1)[0]
+        assert 'blob:' in preview_image_policy and 'https:' not in preview_image_policy
+        assert admin.get('/admin/preview/results.html').status_code==404
+
+        public=admin.get('/events.html')
+        assert public.status_code==200
+        assert public.headers['x-frame-options']=='DENY'
+        assert "frame-ancestors 'none'" in public.headers['content-security-policy']
+
+def test_uploaded_preview_media_is_public_only_after_a_published_record_references_it(tmp_path,monkeypatch):
+    monkeypatch.setenv('MEDIA_DIR',str(tmp_path))
+    image=(PROJECT_ROOT/'assets/logo.png').read_bytes()
+    with TestClient(app) as admin, TestClient(app) as anonymous:
+        assert login_with(admin,'admin','test-password-that-is-long-enough').status_code==200
+        headers=csrf_headers(admin)
+        upload=admin.post('/api/admin/media',files={'file':('club.png',image,'image/png')},headers=headers)
+        assert upload.status_code==200
+        image_path=f"/api/public/media/{upload.json()['filename']}"
+        project=admin.post('/api/admin/records/project',json={
+            'title':'Private image draft','status':'draft','data':{'image':image_path,'summary':'Not public yet'},
+        },headers=headers)
+        assert project.status_code==200
+        assert anonymous.get(image_path).status_code==404
+        assert project.json()['reference'] not in {item['id'] for item in anonymous.get('/api/public/projects').json()}
+
+        published=admin.patch(f"/api/admin/records/{project.json()['id']}",json={'status':'published'},headers=headers)
+        assert published.status_code==200
+        public_image=anonymous.get(image_path)
+        assert public_image.status_code==200
+        assert public_image.headers['content-type']=='image/png'
+        assert public_image.content==image
+
+def test_public_read_cache_hits_and_record_updates_invalidate_it(monkeypatch):
+    from app import main as api
+
+    class MemoryRedis:
+        def __init__(self): self.values={}
+        def get(self,key): return self.values.get(key)
+        def set(self,key,value,ex): self.values[key]=value; return True
+        def delete(self,*keys):
+            for key in keys: self.values.pop(key,None)
+
+    cache=MemoryRedis()
+    monkeypatch.setattr(api,'redis_client',cache)
+    with SessionLocal() as session:
+        event=Record(kind='event',status='published',name='Cached event',payload={'description':'Original event'})
+        content=Record(kind='content',status='published',name='Cached content',payload={'slug':'cache-test-content','title':'Original content'})
+        session.add_all([event,content]); session.commit()
+        event_id,event_reference,content_id=event.id,event.public_id,content.id
+
+    with TestClient(app) as admin:
+        assert login_with(admin,'admin','test-password-that-is-long-enough').status_code==200
+        headers=csrf_headers(admin)
+        assert any(row['title']=='Cached event' for row in admin.get('/api/public/events').json())
+        assert admin.get('/api/public/content/cache-test-content').json()=={'title':'Original content'}
+
+        with SessionLocal() as session:
+            session.get(Record,event_id).name='Changed outside the API'
+            session.get(Record,content_id).payload={'slug':'cache-test-content','title':'Changed outside the API'}
+            session.commit()
+
+        cached_events=admin.get('/api/public/events').json()
+        cached_content=admin.get('/api/public/content/cache-test-content').json()
+        assert next(row for row in cached_events if row['id']==event_reference)['title']=='Cached event'
+        assert cached_content=={'title':'Original content'}
+
+        hidden=admin.patch(f'/api/admin/records/{event_id}',json={'status':'draft'},headers=headers)
+        renamed=admin.patch(f'/api/admin/records/{content_id}',json={
+            'status':'published','data':{'slug':'cache-test-content-updated','title':'Fresh content'},
+        },headers=headers)
+        assert hidden.status_code==200 and renamed.status_code==200
+        assert event_reference not in {row['id'] for row in admin.get('/api/public/events').json()}
+        assert admin.get('/api/public/content/cache-test-content').status_code==404
+        assert admin.get('/api/public/content/cache-test-content-updated').json()=={'title':'Fresh content'}
+        assert all(key.startswith(api.PUBLIC_CACHE_PREFIX+':') for key in cache.values)
+
+def test_public_site_settings_cache_is_invalidated_after_update(monkeypatch):
+    from app import main as api
+
+    class MemoryRedis:
+        def __init__(self): self.values={}
+        def get(self,key): return self.values.get(key)
+        def set(self,key,value,ex): self.values[key]=value; return True
+        def delete(self,*keys):
+            for key in keys: self.values.pop(key,None)
+
+    monkeypatch.setattr(api,'redis_client',MemoryRedis())
+    with TestClient(app) as admin:
+        assert login_with(admin,'admin','test-password-that-is-long-enough').status_code==200
+        headers=csrf_headers(admin)
+        first='https://facebook.com/itclub-cache-first'
+        second='https://facebook.com/itclub-cache-second'
+        assert admin.put('/api/super-admin/site-settings',json={'facebook_url':first},headers=headers).status_code==200
+        assert admin.get('/api/public/site-settings').json()=={'facebook_url':first}
+        update=admin.put('/api/super-admin/site-settings',json={'facebook_url':second},headers=headers)
+        assert update.status_code==200
+        assert admin.get('/api/public/site-settings').json()=={'facebook_url':second}
+
+def test_public_read_cache_failure_falls_back_to_database(monkeypatch):
+    from app import main as api
+
+    class BrokenRedis:
+        def get(self,key): raise api.RedisError('cache unavailable')
+        def set(self,key,value,ex): raise api.RedisError('cache unavailable')
+
+    monkeypatch.setattr(api,'redis_client',BrokenRedis())
+    with SessionLocal() as session:
+        event=Record(kind='event',status='published',name='Redis outage event',payload={})
+        session.add(event); session.commit(); reference=event.public_id
+
+    response=client.get('/api/public/events')
+    assert response.status_code==200
+    assert reference in {row['id'] for row in response.json()}
+
+def test_admin_record_list_returns_filtered_stable_pages_and_bounds():
+    with TestClient(app) as admin:
+        assert login_with(admin,'admin','test-password-that-is-long-enough').status_code==200
+        base=datetime(2026,1,1,tzinfo=timezone.utc)
+        records=[
+            Record(kind='event',status='published',name=f'pagination-needle-{index}',payload={},created_at=base+timedelta(days=index))
+            for index in range(3)
+        ]
+        records.extend([
+            Record(kind='event',status='draft',name='pagination-needle-draft',payload={},created_at=base+timedelta(days=5)),
+            Record(kind='event',status='published',name='unrelated-event',payload={},created_at=base+timedelta(days=6)),
+        ])
+        with SessionLocal() as session:
+            session.add_all(records); session.commit()
+            expected=[record.id for record in sorted(records[:3],key=lambda record:(record.created_at,record.id),reverse=True)]
+
+        first=admin.get('/api/admin/records/event?page=1&page_size=2&search=pagination-needle&status=published')
+        second=admin.get('/api/admin/records/event?page=2&page_size=2&search=pagination-needle&status=published')
+        assert first.status_code==200 and second.status_code==200
+        assert set(first.json())=={'items','total','page','page_size'}
+        assert first.json()['total']==3 and first.json()['page']==1 and first.json()['page_size']==2
+        assert [row['id'] for row in first.json()['items']+second.json()['items']]==expected
+        assert second.json()['items'][0]['name']=='pagination-needle-0'
+        assert admin.get('/api/admin/records/event?search=pagination%25').json()['total']==0
+        assert admin.get('/api/admin/records/event?page=0').status_code==422
+        assert admin.get('/api/admin/records/event?page_size=101').status_code==422
+        assert admin.get('/api/admin/records/event?page=100001').status_code==422
+        assert admin.get('/api/admin/records/event?status=not-a-status').status_code==422
+
+def test_admin_overview_counts_use_one_grouped_query():
+    with TestClient(app) as admin:
+        assert login_with(admin,'admin','test-password-that-is-long-enough').status_code==200
+        statements=[]
+        def capture_count_query(connection,cursor,statement,parameters,context,executemany):
+            normalized=statement.lower()
+            if 'count(' in normalized: statements.append(normalized)
+        sqlalchemy_event.listen(engine,'before_cursor_execute',capture_count_query)
+        try:
+            response=admin.get('/api/admin/overview')
+        finally:
+            sqlalchemy_event.remove(engine,'before_cursor_execute',capture_count_query)
+        assert response.status_code==200
+        assert set(response.json()['counts'])=={'membership','registration','contact','event','project','team','content'}
+        assert len(statements)==1 and 'group by' in statements[0], statements
+
+def test_admin_csv_export_remains_complete_beyond_page_size():
+    with TestClient(app) as admin:
+        assert login_with(admin,'admin','test-password-that-is-long-enough').status_code==200
+        prefix='complete-export-record-'
+        total=505
+        with SessionLocal() as session:
+            session.add_all([
+                Record(kind='contact',status='new',name=f'{prefix}{index}',email=f'complete-export-{index}@example.com',payload={})
+                for index in range(total)
+            ])
+            session.commit()
+        response=admin.get('/api/admin/export/contact')
+        assert response.status_code==200
+        rows=list(csv.reader(io.StringIO(response.text)))
+        exported={row[3] for row in rows[1:] if row[3].startswith(prefix)}
+        assert len(exported)==total
+
+def load_backup_task_module(monkeypatch,schedule_enabled='false'):
+    import importlib
+    monkeypatch.setenv('CELERY_BROKER_URL','redis://127.0.0.1:6379/15')
+    monkeypatch.setenv('APP_ENV','test')
+    monkeypatch.setenv('BACKUP_SCHEDULE_ENABLED',schedule_enabled)
+    celery_module=importlib.reload(importlib.import_module('app.celery_app'))
+    task_module=importlib.reload(importlib.import_module('app.backup_tasks'))
+    return celery_module,task_module
+
+def test_scheduled_backups_use_a_deterministic_idempotency_key(monkeypatch):
+    celery_module,task_module=load_backup_task_module(monkeypatch)
+    enqueued=[]
+    monkeypatch.setattr(task_module.backup_postgres,'apply_async',lambda *,kwargs,task_id: enqueued.append((kwargs,task_id)))
+
+    first=task_module._enqueue_backup('postgres')
+    second=task_module._enqueue_backup('postgres')
+
+    assert first['task_id']==second['task_id']
+    assert enqueued[0][1]==enqueued[1][1]==first['task_id']
+    assert enqueued[0][0]==enqueued[1][0]
+    key=f"postgres:{task_module._utcnow().strftime('%Y-%m-%d')}"
+    with SessionLocal() as session:
+        rows=session.query(BackupRun).filter_by(idempotency_key=key).all()
+        assert len(rows)==1 and rows[0].status=='queued'
+        session.delete(rows[0]);session.commit()
+    assert celery_module.celery_app.conf.task_ignore_result is True
+
+def test_backup_schedule_is_opt_in_and_contains_only_utc_jobs(monkeypatch):
+    monkeypatch.setenv('BACKUP_AGE_RECIPIENT','age1'+'a'*58)
+    monkeypatch.setenv('BACKUP_OUTPUT_DIR','/private/backup-test-path')
+    celery_module,_=load_backup_task_module(monkeypatch,'true')
+
+    assert set(celery_module.celery_app.conf.beat_schedule)=={
+        'daily-postgres-backup','daily-media-backup','daily-backup-retention','requeue-stale-backups','collect-backup-health',
+    }
+    assert celery_module.celery_app.conf.timezone=='UTC'
+
+def test_stale_queued_backup_is_redispatched_after_a_broker_outage(monkeypatch):
+    from datetime import datetime,timedelta,timezone
+    _,task_module=load_backup_task_module(monkeypatch)
+    idempotency_key='postgres:2099-12-27'
+    kind,task_id,_=task_module._task_identity(idempotency_key)
+    now=datetime.now(timezone.utc)
+    with SessionLocal() as session:
+        session.add(BackupRun(task_id=task_id,idempotency_key=idempotency_key,kind=kind,status='queued',created_at=now-timedelta(minutes=5),updated_at=now-timedelta(minutes=5)))
+        session.commit()
+    dispatched=[]
+    monkeypatch.setattr(task_module.backup_postgres,'apply_async',lambda *,kwargs,task_id:dispatched.append((kwargs,task_id)))
+
+    result=task_module.requeue_queued_backups.apply(task_id='requeue-test').get()
+
+    assert result=={'status':'succeeded','requeued':1}
+    assert dispatched==[({'idempotency_key':idempotency_key},task_id)]
+    with SessionLocal() as session:
+        run=session.query(BackupRun).filter_by(idempotency_key=idempotency_key).one()
+        assert run.status=='queued' and task_module._as_utc(run.updated_at)>now-timedelta(minutes=1)
+        session.delete(run);session.commit()
+
+def test_backup_task_redelivery_reuses_the_verified_artifact(monkeypatch,tmp_path):
+    import hashlib
+    from pathlib import Path
+    from datetime import datetime,timezone
+    celery_module,task_module=load_backup_task_module(monkeypatch)
+    output_root=tmp_path/'private-backups'
+    monkeypatch.setenv('BACKUP_OUTPUT_DIR',str(output_root))
+    monkeypatch.setenv('BACKUP_AGE_RECIPIENT','age1'+'a'*58)
+    idempotency_key='postgres:2099-12-25'
+    _,task_id,digest=task_module._task_identity(idempotency_key)
+    outputs=[]
+
+    def fake_backup(database_url,output_directory,*,age_recipient):
+        path=Path(output_directory)/f"itclub-postgres-20261225T200000Z-{'a'*16}.dump.age"
+        path.write_bytes(b'verified-encrypted-test-archive')
+        outputs.append(path)
+        content=path.read_bytes()
+        return {'path':str(path),'size_bytes':len(content),'sha256':hashlib.sha256(content).hexdigest()}
+
+    monkeypatch.setattr(task_module,'create_postgres_backup',fake_backup)
+    first=task_module.backup_postgres.apply(kwargs={'idempotency_key':idempotency_key},task_id=task_id).get()
+    second=task_module.backup_postgres.apply(kwargs={'idempotency_key':idempotency_key},task_id=task_id).get()
+
+    assert first['status']==second['status']=='succeeded'
+    assert first['artifact_name']==second['artifact_name']
+    assert len(outputs)==1
+    assert (output_root/'postgres'/digest/first['artifact_name']).is_file()
+    with SessionLocal() as session:
+        run=session.query(BackupRun).filter_by(idempotency_key=idempotency_key).one()
+        assert run.status=='succeeded' and run.sha256==first['sha256']
+        session.delete(run);session.commit()
+
+def test_backup_task_recovers_after_archive_publish_before_database_commit(monkeypatch,tmp_path):
+    from datetime import datetime,timezone
+    celery_module,task_module=load_backup_task_module(monkeypatch)
+    output_root=tmp_path/'private-backups'
+    monkeypatch.setenv('BACKUP_OUTPUT_DIR',str(output_root))
+    idempotency_key='media:2099-12-25'
+    kind,task_id,digest=task_module._task_identity(idempotency_key)
+    task_dir=output_root/kind/digest
+    task_dir.mkdir(parents=True)
+    artifact=task_dir/f"itclub-media-20261225T200000Z-{'b'*16}.tar.gz.age"
+    artifact.write_bytes(b'verified-encrypted-media-test-archive')
+    now=datetime.now(timezone.utc)
+    with SessionLocal() as session:
+        session.add(BackupRun(task_id=task_id,idempotency_key=idempotency_key,kind=kind,status='running',created_at=now,updated_at=now))
+        session.commit()
+    monkeypatch.setattr(task_module,'create_media_backup',lambda *args,**kwargs: pytest.fail('A complete archive should be reused.'))
+
+    result=task_module.backup_media.apply(kwargs={'idempotency_key':idempotency_key},task_id=task_id).get()
+
+    assert result['status']=='succeeded'
+    assert result['artifact_name']==artifact.name
+    with SessionLocal() as session:
+        run=session.query(BackupRun).filter_by(idempotency_key=idempotency_key).one()
+        assert run.status=='succeeded' and run.sha256==result['sha256']
+        session.delete(run);session.commit()
+
+def test_backup_retention_removes_only_expired_task_artifacts(monkeypatch,tmp_path):
+    import hashlib
+    from datetime import datetime,timedelta,timezone
+    celery_module,task_module=load_backup_task_module(monkeypatch)
+    output_root=tmp_path/'private-backups'
+    monkeypatch.setenv('BACKUP_OUTPUT_DIR',str(output_root))
+    monkeypatch.setenv('BACKUP_RETENTION_DAYS','30')
+    idempotency_key='media:2026-01-01'
+    kind,task_id,digest=task_module._task_identity(idempotency_key)
+    task_dir=output_root/kind/digest
+    task_dir.mkdir(parents=True)
+    artifact=task_dir/f"itclub-media-20260101T030000Z-{'c'*16}.tar.gz.age"
+    artifact.write_bytes(b'encrypted')
+    now=datetime.now(timezone.utc)
+    old=now-timedelta(days=31)
+    with SessionLocal() as session:
+        session.add(BackupRun(task_id=task_id,idempotency_key=idempotency_key,kind=kind,status='succeeded',artifact_path=artifact.relative_to(output_root).as_posix(),sha256=hashlib.sha256(b'encrypted').hexdigest(),size_bytes=len(b'encrypted'),created_at=old,updated_at=old))
+        session.commit()
+
+    result=task_module.prune_expired_backups.apply(task_id='retention-cleanup-test').get()
+
+    assert result=={'status':'succeeded','expired_runs':1}
+    assert not task_dir.exists()
+    with SessionLocal() as session:
+        run=session.query(BackupRun).filter_by(idempotency_key=idempotency_key).one()
+        assert run.status=='expired' and run.artifact_path is None
+        session.delete(run);session.commit()
+
+def test_request_observability_uses_route_templates_and_generated_request_ids(monkeypatch):
+    from app import main as api
+    observed=[]
+    monkeypatch.setattr(api,'record_http_request',lambda method,route,status,duration:observed.append((method,route,status,duration)))
+    response=client.get('/api/public/content/secret-slug?search=private.person%40example.com')
+
+    request_id=response.headers.get('X-Request-ID','')
+    assert response.status_code==404
+    assert len(request_id)==32 and all(character in '0123456789abcdef' for character in request_id)
+    assert observed[-1][0:3]==('GET','/api/public/content/{slug}',404)
+    assert observed[-1][3]>=0
+    assert response.headers['X-Content-Type-Options']=='nosniff'
+
+def test_privacy_safe_telemetry_removes_sensitive_span_attributes_and_formats_json():
+    import json
+    import logging
+    from app.telemetry import JsonLogFormatter,sanitize_span_attributes
+    attributes=sanitize_span_attributes({
+        'http.route':'/api/public/content/{slug}',
+        'http.url':'https://example.test/api/public/content/secret?email=private@example.com',
+        'http.request.header.cookie':'session=private',
+        'db.connection_string':'postgresql://user:password@db/private',
+        'db.statement':'SELECT * FROM records WHERE email = :email',
+        'db.system':'redis',
+        'db.query.text':'GET private:email:key',
+        'redis.command':'GET itclub:private:email',
+    })
+    assert attributes=={
+        'http.route':'/api/public/content/{slug}',
+        'db.system':'redis',
+    }
+    record=logging.LogRecord('itclub',logging.INFO,__file__,1,'http_request',(),None)
+    record.route='/api/public/content/{slug}'
+    record.status_code=404
+    rendered=JsonLogFormatter().format(record)
+    payload=json.loads(rendered)
+    assert payload['event']=='http_request'
+    assert payload['route']=='/api/public/content/{slug}'
+    assert 'private@example.com' not in rendered and 'session=private' not in rendered
+
+def test_privacy_safe_span_exporter_redacts_attributes_before_export():
+    from app.telemetry import PrivacySafeSpanExporter
+    from opentelemetry.sdk.resources import Resource
+    from opentelemetry.sdk.trace import TracerProvider
+    from opentelemetry.sdk.trace.export import SimpleSpanProcessor
+    from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+    memory_exporter=InMemorySpanExporter()
+    provider=TracerProvider(resource=Resource.create({'service.name':'itclub-test','deployment.token':'private-resource-token'}))
+    provider.add_span_processor(SimpleSpanProcessor(PrivacySafeSpanExporter(memory_exporter)))
+    tracer=provider.get_tracer('itclub-test')
+    with tracer.start_as_current_span('public-read',attributes={
+        'http.route':'/api/public/content/{slug}',
+        'url.path':'/api/public/content/private-value',
+        'http.request.header.authorization':'Bearer private-token',
+        'user.email':'private.person@example.com',
+        'db.system.name':'redis',
+        'db.statement':'GET private:email:key',
+    }):
+        pass
+    exported=memory_exporter.get_finished_spans()
+    provider.shutdown()
+
+    assert len(exported)==1
+    assert exported[0].attributes=={'http.route':'/api/public/content/{slug}','db.system.name':'redis'}
+    assert exported[0].resource.attributes.get('deployment.token') is None
+
+def test_celery_log_formatter_omits_raw_messages_and_tracebacks():
+    import logging
+    from app.telemetry import SafeCeleryLogFormatter
+    record=logging.LogRecord('celery.app.trace',logging.ERROR,__file__,1,'database password=private-value',(),None)
+    record.exc_info=(RuntimeError,RuntimeError('connection failed for private@example.com'),None)
+    record.task_id='12345678-1234-5678-1234-567812345678'
+    record.task_name='app.backup_tasks.backup_postgres'
+    rendered=SafeCeleryLogFormatter().format(record)
+
+    assert 'celery_worker_event' in rendered
+    assert record.task_id in rendered and record.task_name in rendered
+    assert 'RuntimeError' in rendered
+    assert 'private-value' not in rendered and 'private@example.com' not in rendered
+
+def test_api_request_timeout_returns_a_bounded_sanitized_504(monkeypatch):
+    from app import main as api
+    async def slow_endpoint():
+        await asyncio.sleep(0.05)
+        return {'ok':True}
+    route_path='/api/test-request-timeout'
+    api.app.add_api_route(route_path,slow_endpoint,methods=['GET'])
+    monkeypatch.setattr(api,'API_REQUEST_TIMEOUT_SECONDS',0.001)
+    try:
+        response=client.get(route_path)
+    finally:
+        route=next((route for route in api.app.router.routes if getattr(route,'path',None)==route_path),None)
+        if route is not None: api.app.router.routes.remove(route)
+
+    assert response.status_code==504
+    assert response.json()=={'detail':'Request timed out. Please retry.'}
+    assert response.headers.get('X-Request-ID')
+    assert response.headers['X-Content-Type-Options']=='nosniff'
+
 def test_admin_csv_export_neutralizes_spreadsheet_formulas():
     login=client.post('/api/auth/login',json={'username':'admin','password':'test-password-that-is-long-enough'})
     assert login.status_code==200
-    submission=client.post('/api/public/contacts',json={'name':'=2+2','email':'csv-test@example.com','data':{'subject':'Export test'}})
+    submission=client.post('/api/public/contacts',json={'name':'=2+2','email':'csv-test@example.com','data':{'subject':'Export test','message':'Testing CSV export safety.'}})
     assert submission.status_code==200
     response=client.get('/api/admin/export/contact')
     assert response.status_code==200
@@ -444,6 +1268,24 @@ def test_redis_rate_limit_is_shared_between_limiter_instances():
     identity=('192.0.2.45','admin-login')
     assert first_worker.retry_after(identity,1,900) is None
     assert second_worker.retry_after(identity,1,900)==30
+
+def test_failed_login_throttle_uses_keyed_normalized_username(monkeypatch):
+    import hashlib
+    import hmac
+    from app.main import SECRET,record_failed_login
+
+    keys=[]
+    class CapturingRateLimiter:
+        def retry_after(self,key,limit,window_seconds):
+            keys.append(key)
+            return None
+
+    monkeypatch.setattr('app.main.rate_limiter',CapturingRateLimiter())
+    record_failed_login('Student.ID@example.com')
+    record_failed_login(' student.id@example.com ')
+
+    expected=hmac.new(SECRET.encode('utf-8'),b'student.id@example.com',hashlib.sha256).hexdigest()
+    assert keys==[(expected,'admin-login-failure'),(expected,'admin-login-failure')]
 
 def test_redis_rate_limit_failure_fails_closed(monkeypatch):
     from redis.exceptions import RedisError
@@ -513,6 +1355,13 @@ def test_security_headers_include_csp_without_inline_script_exceptions():
     assert "'unsafe-inline'" not in policy
     assert "'unsafe-eval'" not in policy
 
+def test_inline_csp_hashes_normalize_windows_line_endings():
+    from app.security_headers import legacy_content_security_policy
+    unix_html=b'<script>document.documentElement.dataset.ready = "yes";\n</script>'
+    windows_html=unix_html.replace(b'\n',b'\r\n')
+
+    assert legacy_content_security_policy(unix_html)==legacy_content_security_policy(windows_html)
+
 def test_static_allowlist_rejects_hidden_files_and_source_maps():
     from app.main import public_site_file
     assert public_site_file('assets/.DS_Store') is None
@@ -548,6 +1397,56 @@ def test_sandbox_runner_has_a_separate_evaluation_policy_and_is_frame_restricted
     assert "frame-ancestors 'self'" in policy
     assert response.headers['x-frame-options']=='SAMEORIGIN'
     assert b'<script src="/code-runner.js" defer></script>' in response.content
+
+def test_legacy_code_lab_isolation_headers_and_terminal_assets_are_scoped():
+    programs=client.get('/programs.html')
+    runner=client.get('/code-runner.html')
+    homepage=client.get('/')
+
+    assert programs.headers.get('cross-origin-opener-policy')=='same-origin'
+    assert runner.headers.get('cross-origin-opener-policy') is None
+    for response in (programs,runner):
+        assert response.headers.get('cross-origin-embedder-policy')=='require-corp'
+    assert 'data:' in programs.headers['content-security-policy'].split('font-src ',1)[1].split(';',1)[0]
+    assert 'data:' not in runner.headers['content-security-policy'].split('font-src ',1)[1].split(';',1)[0]
+    assert 'cross-origin-opener-policy' not in homepage.headers
+    assert 'cross-origin-embedder-policy' not in homepage.headers
+
+    for path,content_type,marker in (
+        ('/code-lab-worker.js','javascript',b'runPython'),
+        ('/assets/vendor/xterm/xterm.mjs','javascript',b'Terminal'),
+        ('/assets/vendor/xterm/xterm.css','text/css',b'.xterm'),
+        ('/assets/vendor/monaco/vs/loader.js','javascript',b'require'),
+        ('/assets/vendor/pyodide/pyodide.js','javascript',b'loadPyodide'),
+        ('/assets/vendor/sqljs/sql-wasm.js','javascript',b'initSqlJs'),
+        ('/assets/vendor/typescript/5.9.3/typescript.js','javascript',b'transpileModule'),
+    ):
+        response=client.get(path)
+        assert response.status_code==200
+        assert content_type in response.headers['content-type']
+        assert marker in response.content
+    wasm=client.get('/assets/vendor/pyodide/pyodide.asm.wasm')
+    assert wasm.status_code==200 and wasm.content.startswith(b'\x00asm')
+    sqlite_wasm=client.get('/assets/vendor/sqljs/sql-wasm.wasm')
+    assert sqlite_wasm.status_code==200 and sqlite_wasm.content.startswith(b'\x00asm')
+    assert client.get('/assets/vendor/monaco/vs/loader.js.map').status_code==404
+    assert client.get('/assets/vendor/typescript/5.9.3/typescript.js.map').status_code==404
+    assert client.get('/code-runner.js').headers.get('cross-origin-resource-policy')=='cross-origin'
+    assert client.get('/assets/vendor/pyodide/pyodide.js').headers.get('cross-origin-resource-policy')=='cross-origin'
+    assert client.get('/assets/vendor/sqljs/sql-wasm.wasm').headers.get('cross-origin-resource-policy')=='cross-origin'
+    assert client.get('/assets/vendor/typescript/5.9.3/typescript.js').headers.get('cross-origin-resource-policy')=='same-origin'
+    worker_response=client.get('/code-lab-worker.js')
+    worker_policy=worker_response.headers['content-security-policy']
+    assert worker_response.headers.get('cross-origin-resource-policy')=='same-origin'
+    assert "script-src 'self' 'unsafe-eval' 'wasm-unsafe-eval'" in worker_policy
+    assert 'http://testserver/assets/vendor/pyodide/' in worker_policy
+    assert 'http://testserver/assets/vendor/sqljs/' in worker_policy
+    assert '/api/' not in worker_policy
+
+    programs_policy=programs.headers['content-security-policy']
+    assert "style-src-attr 'unsafe-inline'" in programs_policy
+    assert "style-src-elem 'self' https://fonts.googleapis.com 'unsafe-inline'" in programs_policy
+    assert "style-src-attr 'unsafe-inline'" not in runner.headers['content-security-policy']
 
 def test_global_api_rate_limit_applies_to_general_api_routes(monkeypatch):
     from app.main import RateLimiter
@@ -751,6 +1650,7 @@ def test_media_download_rejects_untrusted_names(tmp_path,monkeypatch):
     ('DATABASE_URL','sqlite:///./production.db','PostgreSQL'),
     ('DATABASE_URL','postgresql+psycopg://REPLACE_USER:password@db.example.org:5432/itclub','placeholder DATABASE_URL'),
     ('ADMIN_USERNAME','admin','ADMIN_USERNAME'),
+    ('ADMIN_TOTP_SECRET','invalid-totp-secret','ADMIN_TOTP_SECRET'),
     ('CORS_ORIGINS','http://club.example.org','HTTPS'),
     ('CORS_ORIGINS','https://192.168.1.10','private or reserved IP'),
     ('CORS_ORIGINS','https://club.example.org/admin','HTTPS origins'),
@@ -767,6 +1667,7 @@ def test_production_startup_rejects_development_configuration(setting,value,expe
         'APP_SECRET':'0123456789abcdef'*4,
         'ADMIN_USERNAME':'club-operator',
         'ADMIN_PASSWORD':'a-unique-production-password',
+        'ADMIN_TOTP_SECRET':'GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ',
         'DATABASE_URL':'postgresql+psycopg://itclub:password@db.itclub-production.net:5432/itclub',
         'REDIS_URL':'rediss://itclub:password@redis.itclub-production.net:6379/0',
         'COOKIE_SECURE':'true',
@@ -793,6 +1694,7 @@ def test_production_startup_disables_schema_docs_with_valid_configuration():
         'APP_SECRET':'0123456789abcdef'*4,
         'ADMIN_USERNAME':'club-operator',
         'ADMIN_PASSWORD':'a-unique-production-password',
+        'ADMIN_TOTP_SECRET':'GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ',
         'DATABASE_URL':'postgresql+psycopg://itclub:password@db.itclub-production.net:5432/itclub',
         'REDIS_URL':'rediss://itclub:password@redis.itclub-production.net:6379/0',
         'COOKIE_SECURE':'true',
@@ -830,6 +1732,7 @@ def test_super_admin_controls_accounts_permissions_audit_and_admin_view(monkeypa
         assert created.status_code==201
         admin=created.json()
         assert admin['role']=='admin' and admin['active'] is True
+        assert admin['mfa_enabled'] is True and len(admin['mfa_setup']['secret'])>=32
         assert 'events:create' in admin['permissions']
         assert 'team:manage' not in admin['permissions']
         assert 'submissions:moderate' in admin['permissions']
@@ -869,6 +1772,48 @@ def test_super_admin_controls_accounts_permissions_audit_and_admin_view(monkeypa
         stopped=super_client.delete('/api/super-admin/impersonate',headers=csrf_headers(super_client))
         assert stopped.status_code==200
         assert super_client.get('/api/auth/me').json()['acting_as'] is None
+
+def test_admin_mfa_reset_rotates_seed_and_revokes_sessions(monkeypatch):
+    from app import main as security
+    monkeypatch.setattr(security,'rate_limiter',RateLimiter())
+    with TestClient(app) as super_client:
+        assert login_with(super_client,'admin','test-password-that-is-long-enough').status_code==200
+        created=create_account(super_client,'mfa-reset-admin','admin','Mfa-reset-admin-passphrase-12!')
+        assert created.status_code==201
+        account_id=created.json()['id']
+        original_seed=created.json()['mfa_setup']['secret']
+        with TestClient(app) as admin_client:
+            assert login_with(admin_client,'mfa-reset-admin','Mfa-reset-admin-passphrase-12!').status_code==200
+            admin_token=admin_client.cookies.get('itclub_admin')
+            reset=super_client.post(f'/api/super-admin/accounts/{account_id}/reset-mfa',headers=csrf_headers(super_client))
+            assert reset.status_code==200
+            assert reset.json()['mfa_setup']['secret']!=original_seed
+            assert admin_client.get('/api/auth/me').status_code==401
+        assert all(original_seed not in str(row) for row in super_client.get('/api/super-admin/audit').json())
+        with SessionLocal() as session:
+            account=session.get(security.RbacAccount,account_id)
+            assert account is not None and security.account_totp_secret(account)!=original_seed
+            stored_session=session.scalar(select(AdminSession).where(AdminSession.token_hash==security.hashlib.sha256(admin_token.encode()).hexdigest()))
+            assert stored_session is not None and stored_session.revoked is True
+
+def test_account_deletion_revokes_and_detaches_existing_sessions(monkeypatch):
+    from app import main as security
+    monkeypatch.setattr(security,'rate_limiter',RateLimiter())
+    with TestClient(app) as super_client:
+        assert login_with(super_client,'admin','test-password-that-is-long-enough').status_code==200
+        created=create_account(super_client,'delete-account-admin','admin','Delete-account-admin-passphrase-12!')
+        assert created.status_code==201
+        account_id=created.json()['id']
+        with TestClient(app) as account_client:
+            assert login_with(account_client,'delete-account-admin','Delete-account-admin-passphrase-12!').status_code==200
+            token=account_client.cookies.get('itclub_admin')
+            removed=super_client.delete(f'/api/super-admin/accounts/{account_id}',headers=csrf_headers(super_client))
+            assert removed.status_code==200
+            assert account_client.get('/api/auth/me').status_code==401
+        with SessionLocal() as session:
+            digest=security.hashlib.sha256(token.encode()).hexdigest()
+            stored_session=session.scalar(select(AdminSession).where(AdminSession.token_hash==digest))
+            assert stored_session is not None and stored_session.revoked is True and stored_session.account_id is None
 
 def test_member_access_is_bounded_and_member_drafts_are_owner_scoped(monkeypatch):
     from app.main import RateLimiter
@@ -944,6 +1889,35 @@ def test_password_reset_revokes_account_sessions_and_audits_without_secrets(monk
         password_events=[row for row in audit if row['action']=='reset_password']
         assert password_events and 'New-account-passphrase-123!' not in str(password_events)
 
+def test_audit_entries_do_not_retain_email_like_account_names(monkeypatch):
+    from app.main import RateLimiter
+    monkeypatch.setattr('app.main.rate_limiter',RateLimiter())
+    username='privacy.audit@example.com'
+    replacement='renamed.audit@example.com'
+    with TestClient(app) as super_client:
+        assert login_with(super_client,'admin','test-password-that-is-long-enough').status_code==200
+        created=create_account(super_client,username,'member','Privacy-audit-account-passphrase-1!')
+        assert created.status_code==201
+        account_id=created.json()['id']
+
+        with TestClient(app) as account_client:
+            assert login_with(account_client,username,'Privacy-audit-account-passphrase-1!').status_code==200
+            logout=account_client.post('/api/auth/logout',headers=csrf_headers(account_client))
+            assert logout.status_code==200
+
+        updated=super_client.patch(f'/api/super-admin/accounts/{account_id}',json={'username':replacement},headers=csrf_headers(super_client))
+        assert updated.status_code==200
+        removed=super_client.delete(f'/api/super-admin/accounts/{account_id}',headers=csrf_headers(super_client))
+        assert removed.status_code==200
+
+        audit_rows=super_client.get('/api/super-admin/audit').json()
+        account_events=[row for row in audit_rows if row['actor']==f'account:{account_id}']
+        assert any(row['action']=='login' for row in account_events)
+        assert any(row['action']=='logout' for row in account_events)
+        assert username not in str(audit_rows)
+        assert replacement not in str(audit_rows)
+        assert all(row['actor']!='admin' for row in audit_rows)
+
 def test_invalid_unicode_username_is_rejected_without_internal_error(monkeypatch):
     from app.main import RateLimiter
     monkeypatch.setattr('app.main.rate_limiter',RateLimiter())
@@ -976,8 +1950,159 @@ def test_rbac_migration_preserves_existing_admin_sessions():
             inspector=inspect(migration_engine)
             assert {'rbac_accounts','member_drafts'}<=set(inspector.get_table_names())
             assert 'account_id' in {column['name'] for column in inspector.get_columns('admin_sessions')}
+            assert 'mfa_nonce' in {column['name'] for column in inspector.get_columns('rbac_accounts')}
             with migration_engine.connect() as connection:
                 session=connection.execute(text('SELECT token_hash,account_id FROM admin_sessions WHERE id=1')).one()
             assert session.token_hash=='a'*64 and session.account_id is None
         finally:
             migration_engine.dispose()
+
+def test_record_status_migration_preserves_legacy_rows_and_duplicate_applications():
+    from alembic import command
+    from alembic.config import Config
+    from sqlalchemy import create_engine, text
+
+    with tempfile.TemporaryDirectory(prefix='record-status-migration-',dir=PROJECT_ROOT/'backend') as temporary_directory:
+        database_path=Path(temporary_directory)/'legacy.sqlite'
+        migration_engine=create_engine(f"sqlite:///{database_path.as_posix()}")
+        previous_url=os.environ.get('DATABASE_URL')
+        config=Config(str(PROJECT_ROOT/'backend'/'alembic.ini'))
+        try:
+            os.environ['DATABASE_URL']=f"sqlite:///{database_path.as_posix()}"
+            command.upgrade(config,'0003_argon2id_password_hashes')
+            legacy_rows=[
+                ('A'*32,'membership','approved','duplicate@example.com'),
+                ('B'*32,'membership','rejected','duplicate@example.com'),
+                ('C'*32,'registration','reviewing','registration@example.com'),
+                ('D'*32,'contact','approved','contact@example.com'),
+                ('E'*32,'event','approved',''),
+                ('F'*32,'project','approved',''),
+            ]
+            with migration_engine.begin() as connection:
+                for public_id,kind,status,email in legacy_rows:
+                    connection.execute(text('''
+                        INSERT INTO records (public_id,kind,status,name,email,payload,created_at,updated_at)
+                        VALUES (:public_id,:kind,:status,:name,:email,'{}','2026-01-01 00:00:00','2026-01-01 00:00:00')
+                    '''),{'public_id':public_id,'kind':kind,'status':status,'name':kind,'email':email})
+
+            command.upgrade(config,'head')
+
+            with migration_engine.connect() as connection:
+                migrated=connection.execute(text('SELECT public_id,kind,status,email FROM records ORDER BY public_id')).all()
+                guards=connection.execute(text('SELECT email_normalized FROM membership_email_guards')).scalars().all()
+            assert len(migrated)==len(legacy_rows)
+            assert {row.public_id:row.status for row in migrated}=={
+                'A'*32:'selected',
+                'B'*32:'not_selected',
+                'C'*32:'new',
+                'D'*32:'read',
+                'E'*32:'published',
+                'F'*32:'published',
+            }
+            assert sum(row.email=='duplicate@example.com' for row in migrated)==2
+            assert guards==['duplicate@example.com']
+        finally:
+            if previous_url is None: os.environ.pop('DATABASE_URL',None)
+            else: os.environ['DATABASE_URL']=previous_url
+            migration_engine.dispose()
+
+def test_record_status_migration_runs_on_a_fresh_schema():
+    from alembic import command
+    from alembic.config import Config
+    from sqlalchemy import create_engine, inspect, text
+
+    with tempfile.TemporaryDirectory(prefix='fresh-status-migration-',dir=PROJECT_ROOT/'backend') as temporary_directory:
+        database_path=Path(temporary_directory)/'fresh.sqlite'
+        migration_engine=create_engine(f"sqlite:///{database_path.as_posix()}")
+        previous_url=os.environ.get('DATABASE_URL')
+        config=Config(str(PROJECT_ROOT/'backend'/'alembic.ini'))
+        try:
+            os.environ['DATABASE_URL']=f"sqlite:///{database_path.as_posix()}"
+            command.upgrade(config,'head')
+            inspector=inspect(migration_engine)
+            assert {'records','membership_email_guards','site_settings','backup_runs'}<=set(inspector.get_table_names())
+            assert 'mfa_nonce' in {column['name'] for column in inspector.get_columns('rbac_accounts')}
+            with migration_engine.connect() as connection:
+                assert connection.execute(text('SELECT version_num FROM alembic_version')).scalar_one()=='0009_registration_email_guards'
+        finally:
+            if previous_url is None: os.environ.pop('DATABASE_URL',None)
+            else: os.environ['DATABASE_URL']=previous_url
+            migration_engine.dispose()
+
+def test_email_guard_and_settings_migrations_apply_to_existing_schema():
+    from alembic import command
+    from alembic.config import Config
+    from sqlalchemy import create_engine, inspect, text
+
+    with tempfile.TemporaryDirectory(prefix='legacy-settings-migration-',dir=PROJECT_ROOT/'backend') as temporary_directory:
+        database_path=Path(temporary_directory)/'existing.sqlite'
+        migration_engine=create_engine(f"sqlite:///{database_path.as_posix()}")
+        previous_url=os.environ.get('DATABASE_URL')
+        config=Config(str(PROJECT_ROOT/'backend'/'alembic.ini'))
+        try:
+            with migration_engine.begin() as connection:
+                connection.execute(text('CREATE TABLE alembic_version (version_num VARCHAR(32) NOT NULL PRIMARY KEY)'))
+                connection.execute(text("INSERT INTO alembic_version (version_num) VALUES ('0004_record_status_lifecycles')"))
+                connection.execute(text('CREATE TABLE records (id INTEGER PRIMARY KEY, kind VARCHAR(32), email VARCHAR(254))'))
+                connection.execute(text("INSERT INTO records (kind,email) VALUES ('membership',' Legacy@Example.com '),('membership','legacy@example.com')"))
+            os.environ['DATABASE_URL']=f"sqlite:///{database_path.as_posix()}"
+
+            command.upgrade(config,'head')
+
+            with migration_engine.connect() as connection:
+                assert connection.execute(text('SELECT email_normalized FROM membership_email_guards')).scalars().all()==['legacy@example.com']
+                assert connection.execute(text('SELECT version_num FROM alembic_version')).scalar_one()=='0009_registration_email_guards'
+            migrated_tables=set(inspect(migration_engine).get_table_names())
+            assert {'membership_email_guards','site_settings','backup_runs','registration_email_guards'}<=migrated_tables
+            assert 'rbac_accounts' not in migrated_tables
+        finally:
+            if previous_url is None: os.environ.pop('DATABASE_URL',None)
+            else: os.environ['DATABASE_URL']=previous_url
+            migration_engine.dispose()
+
+def test_totp_rfc_vector_and_replay_protection():
+    from app.main import totp_code_for_counter, valid_totp_secret, verify_totp_code
+    secret='GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ'
+    assert valid_totp_secret(secret)
+    code=totp_code_for_counter(secret,1)
+    assert code=='287082'
+    assert verify_totp_code(secret,code,'rfc-vector-user',now=59)
+    assert not verify_totp_code(secret,code,'rfc-vector-user',now=59)
+
+def test_production_super_admin_login_requires_totp(monkeypatch):
+    import time
+    from app import main as security
+    monkeypatch.setattr(security,'APP_ENV','production')
+    monkeypatch.setattr(security,'ADMIN_TOTP_SECRET','GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ')
+    monkeypatch.setattr(security,'rate_limiter',security.RateLimiter())
+    with TestClient(app) as isolated_client:
+        missing_code=isolated_client.post('/api/auth/login',json={'username':'admin','password':'test-password-that-is-long-enough'})
+        assert missing_code.status_code==401
+        counter=int(time.time()//30)
+        code=security.totp_code_for_counter(security.ADMIN_TOTP_SECRET,counter)
+        login=isolated_client.post('/api/auth/login',json={'username':'admin','password':'test-password-that-is-long-enough','totp_code':code})
+        assert login.status_code==200
+        assert isolated_client.get('/api/auth/me').status_code==200
+
+def test_production_admin_login_requires_account_totp(monkeypatch):
+    import time
+    from app import main as security
+    monkeypatch.setattr(security,'APP_ENV','production')
+    monkeypatch.setattr(security,'rate_limiter',security.RateLimiter())
+    with SessionLocal() as session:
+        account=security.RbacAccount(username='totp-admin',role='admin',password_salt='',
+            password_digest=security.password_hash('Totp-admin-passphrase-12!'),active=True,
+            permissions=['overview:read'],created_by='admin',mfa_nonce='a'*64)
+        session.add(account);session.commit();session.refresh(account)
+        account_id=account.id
+        secret=security.account_totp_secret(account)
+    with TestClient(app) as isolated_client:
+        missing_code=isolated_client.post('/api/auth/login',json={'username':'totp-admin','password':'Totp-admin-passphrase-12!'})
+        assert missing_code.status_code==401
+        counter=int(time.time()//30)
+        code=security.totp_code_for_counter(secret,counter)
+        login=isolated_client.post('/api/auth/login',json={'username':'totp-admin','password':'Totp-admin-passphrase-12!','totp_code':code})
+        assert login.status_code==200
+        assert isolated_client.get('/api/auth/me').status_code==200
+    with SessionLocal() as session:
+        session.delete(session.get(security.RbacAccount,account_id));session.commit()

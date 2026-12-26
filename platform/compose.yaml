@@ -29,6 +29,7 @@ services:
       start_period: 30s
 
   api:
+    image: ${PLATFORM_API_IMAGE:-itclub-platform-api:local}
     build:
       context: ..
       dockerfile: backend/Dockerfile
@@ -42,6 +43,24 @@ services:
       COOKIE_SECURE: "false"
       CORS_ORIGINS: http://127.0.0.1:${WEB_PORT:-13000}
       MEDIA_DIR: /app/media
+      CELERY_BROKER_URL: ${PLATFORM_CELERY_BROKER_URL:-redis://celery-broker:6379/0}
+      BACKUP_SCHEDULE_ENABLED: "false"
+      BACKUP_OUTPUT_DIR: /var/lib/itclub/backups
+      BACKUP_AGE_RECIPIENT: ${PLATFORM_BACKUP_AGE_RECIPIENT:-}
+      BACKUP_RETENTION_DAYS: ${PLATFORM_BACKUP_RETENTION_DAYS:-30}
+      DATABASE_POOL_SIZE: ${PLATFORM_DATABASE_POOL_SIZE:-5}
+      DATABASE_MAX_OVERFLOW: ${PLATFORM_DATABASE_MAX_OVERFLOW:-2}
+      DATABASE_POOL_TIMEOUT_SECONDS: ${PLATFORM_DATABASE_POOL_TIMEOUT_SECONDS:-5}
+      DATABASE_CONNECT_TIMEOUT_SECONDS: ${PLATFORM_DATABASE_CONNECT_TIMEOUT_SECONDS:-5}
+      DATABASE_STATEMENT_TIMEOUT_MS: ${PLATFORM_DATABASE_STATEMENT_TIMEOUT_MS:-15000}
+      DATABASE_IDLE_TRANSACTION_TIMEOUT_MS: ${PLATFORM_DATABASE_IDLE_TRANSACTION_TIMEOUT_MS:-30000}
+      API_REQUEST_TIMEOUT_SECONDS: ${PLATFORM_API_REQUEST_TIMEOUT_SECONDS:-30}
+      OTEL_SERVICE_NAME: itclub-api
+      OTEL_RESOURCE_ATTRIBUTES: deployment.environment.name=local
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector:4318
+      OTEL_EXPORTER_OTLP_PROTOCOL: http/protobuf
+      OTEL_EXPORTER_OTLP_TIMEOUT: "3"
+      OTEL_TRACES_SAMPLER_ARG: ${PLATFORM_OTEL_TRACES_SAMPLER_ARG:-1.0}
     ports:
       - "127.0.0.1:${API_PORT:-18080}:8000"
     volumes:
@@ -54,11 +73,19 @@ services:
       - no-new-privileges:true
     cap_drop:
       - ALL
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/health/ready', timeout=3)"]
+      interval: 30s
+      timeout: 5s
+      start_period: 20s
+      retries: 3
     depends_on:
       postgres:
         condition: service_healthy
       redis:
         condition: service_healthy
+      otel-collector:
+        condition: service_started
 
   postgres:
     image: postgres:16-alpine
@@ -83,6 +110,157 @@ services:
       timeout: 3s
       retries: 10
 
+  celery-broker:
+    image: redis:7-alpine
+    command: ["redis-server", "--appendonly", "yes", "--appendfsync", "everysec", "--maxmemory-policy", "noeviction"]
+    volumes:
+      - celery_broker_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  otel-collector:
+    image: otel/opentelemetry-collector-contrib:0.166.0
+    command: ["--config=/etc/otelcol-contrib/config.yaml"]
+    volumes:
+      - ../backend/otel-collector.yaml:/etc/otelcol-contrib/config.yaml:ro
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+
+  prometheus:
+    image: prom/prometheus:v3.17.0
+    command: ["--config.file=/etc/prometheus/prometheus.yml", "--storage.tsdb.path=/prometheus", "--storage.tsdb.retention.time=15d", "--web.enable-lifecycle"]
+    volumes:
+      - ../backend/monitoring/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ../backend/monitoring/alert_rules.yml:/etc/prometheus/alert_rules.yml:ro
+      - prometheus_data:/prometheus
+    ports:
+      - "127.0.0.1:${PLATFORM_PROMETHEUS_PORT:-19090}:9090"
+    depends_on:
+      otel-collector:
+        condition: service_started
+
+  grafana:
+    image: grafana/grafana:13.4.0
+    environment:
+      GF_SECURITY_ADMIN_USER: admin
+      GF_SECURITY_ADMIN_PASSWORD: ${PLATFORM_GRAFANA_ADMIN_PASSWORD:?Set PLATFORM_GRAFANA_ADMIN_PASSWORD in platform/.env}
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_AUTH_ANONYMOUS_ENABLED: "false"
+      GF_SECURITY_COOKIE_SECURE: ${PLATFORM_GRAFANA_COOKIE_SECURE:-false}
+    volumes:
+      - grafana_data:/var/lib/grafana
+      - ../backend/monitoring/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ../backend/monitoring/grafana/dashboards:/var/lib/grafana/dashboards:ro
+    ports:
+      - "127.0.0.1:${PLATFORM_GRAFANA_PORT:-13001}:3000"
+    depends_on:
+      prometheus:
+        condition: service_started
+
+  worker:
+    image: ${PLATFORM_API_IMAGE:-itclub-platform-api:local}
+    build:
+      context: ..
+      dockerfile: backend/Dockerfile
+    environment:
+      APP_ENV: development
+      APP_SECRET: ${PLATFORM_APP_SECRET:?Set PLATFORM_APP_SECRET in platform/.env}
+      ADMIN_USERNAME: ${PLATFORM_ADMIN_USERNAME:?Set PLATFORM_ADMIN_USERNAME in platform/.env}
+      ADMIN_PASSWORD: ${PLATFORM_ADMIN_PASSWORD:?Set PLATFORM_ADMIN_PASSWORD in platform/.env}
+      DATABASE_URL: postgresql+psycopg://${PLATFORM_POSTGRES_USER:?Set PLATFORM_POSTGRES_USER in platform/.env}:${PLATFORM_POSTGRES_PASSWORD:?Set PLATFORM_POSTGRES_PASSWORD in platform/.env}@postgres:5432/itclub
+      REDIS_URL: redis://redis:6379/0
+      CELERY_BROKER_URL: ${PLATFORM_CELERY_BROKER_URL:-redis://celery-broker:6379/0}
+      MEDIA_DIR: /app/media
+      BACKUP_OUTPUT_DIR: /var/lib/itclub/backups
+      BACKUP_AGE_RECIPIENT: ${PLATFORM_BACKUP_AGE_RECIPIENT:-}
+      BACKUP_RETENTION_DAYS: ${PLATFORM_BACKUP_RETENTION_DAYS:-30}
+      DATABASE_POOL_SIZE: ${PLATFORM_WORKER_DATABASE_POOL_SIZE:-2}
+      DATABASE_MAX_OVERFLOW: ${PLATFORM_WORKER_DATABASE_MAX_OVERFLOW:-0}
+      DATABASE_POOL_TIMEOUT_SECONDS: ${PLATFORM_DATABASE_POOL_TIMEOUT_SECONDS:-5}
+      DATABASE_CONNECT_TIMEOUT_SECONDS: ${PLATFORM_DATABASE_CONNECT_TIMEOUT_SECONDS:-5}
+      DATABASE_STATEMENT_TIMEOUT_MS: ${PLATFORM_DATABASE_STATEMENT_TIMEOUT_MS:-15000}
+      DATABASE_IDLE_TRANSACTION_TIMEOUT_MS: ${PLATFORM_DATABASE_IDLE_TRANSACTION_TIMEOUT_MS:-30000}
+      OTEL_SERVICE_NAME: itclub-worker
+      OTEL_RESOURCE_ATTRIBUTES: deployment.environment.name=local
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector:4318
+      OTEL_EXPORTER_OTLP_PROTOCOL: http/protobuf
+      OTEL_EXPORTER_OTLP_TIMEOUT: "3"
+      OTEL_TRACES_SAMPLER_ARG: ${PLATFORM_OTEL_TRACES_SAMPLER_ARG:-1.0}
+    command: ["celery", "-A", "app.celery_app:celery_app", "worker", "--loglevel=INFO", "--concurrency=2"]
+    volumes:
+      - media_data:/app/media:ro
+      - backup_data:/var/lib/itclub/backups
+    init: true
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      celery-broker:
+        condition: service_healthy
+      otel-collector:
+        condition: service_started
+
+  scheduler:
+    image: ${PLATFORM_API_IMAGE:-itclub-platform-api:local}
+    build:
+      context: ..
+      dockerfile: backend/Dockerfile
+    container_name: itclub-platform-backup-scheduler
+    profiles: ["ops"]
+    environment:
+      APP_ENV: development
+      APP_SECRET: ${PLATFORM_APP_SECRET:?Set PLATFORM_APP_SECRET in platform/.env}
+      ADMIN_USERNAME: ${PLATFORM_ADMIN_USERNAME:?Set PLATFORM_ADMIN_USERNAME in platform/.env}
+      ADMIN_PASSWORD: ${PLATFORM_ADMIN_PASSWORD:?Set PLATFORM_ADMIN_PASSWORD in platform/.env}
+      DATABASE_URL: postgresql+psycopg://${PLATFORM_POSTGRES_USER:?Set PLATFORM_POSTGRES_USER in platform/.env}:${PLATFORM_POSTGRES_PASSWORD:?Set PLATFORM_POSTGRES_PASSWORD in platform/.env}@postgres:5432/itclub
+      REDIS_URL: redis://redis:6379/0
+      CELERY_BROKER_URL: ${PLATFORM_CELERY_BROKER_URL:-redis://celery-broker:6379/0}
+      BACKUP_SCHEDULE_ENABLED: ${PLATFORM_BACKUP_SCHEDULE_ENABLED:-false}
+      BACKUP_OUTPUT_DIR: /var/lib/itclub/backups
+      BACKUP_AGE_RECIPIENT: ${PLATFORM_BACKUP_AGE_RECIPIENT:-}
+      BACKUP_RETENTION_DAYS: ${PLATFORM_BACKUP_RETENTION_DAYS:-30}
+      DATABASE_POOL_SIZE: ${PLATFORM_WORKER_DATABASE_POOL_SIZE:-2}
+      DATABASE_MAX_OVERFLOW: ${PLATFORM_WORKER_DATABASE_MAX_OVERFLOW:-0}
+      OTEL_SERVICE_NAME: itclub-scheduler
+      OTEL_RESOURCE_ATTRIBUTES: deployment.environment.name=local
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector:4318
+      OTEL_EXPORTER_OTLP_PROTOCOL: http/protobuf
+      OTEL_EXPORTER_OTLP_TIMEOUT: "3"
+    command: ["celery", "-A", "app.celery_app:celery_app", "beat", "--loglevel=INFO", "--schedule=/var/lib/celery/celerybeat-schedule"]
+    volumes:
+      - celery_scheduler_data:/var/lib/celery
+    init: true
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    depends_on:
+      postgres:
+        condition: service_healthy
+      celery-broker:
+        condition: service_healthy
+      otel-collector:
+        condition: service_started
+
   mongo:
     image: mongo:8.0
     profiles:
@@ -96,6 +274,11 @@ services:
       retries: 5
 
 volumes:
+  backup_data:
+  celery_broker_data:
+  celery_scheduler_data:
+  grafana_data:
   media_data:
   postgres_data:
+  prometheus_data:
   mongo_data:
