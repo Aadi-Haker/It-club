@@ -1,6 +1,6 @@
 // IT Club website interactions. Official records are submitted to the backend API;
 // browser storage is used only for the visual theme preference.
-const sharedFooterScript=document.createElement('script');sharedFooterScript.src=new URL('footer.js',document.currentScript?.src||location.href).href;sharedFooterScript.async=false;document.head.append(sharedFooterScript);
+const sharedFooterScript=document.createElement('script');sharedFooterScript.src=new URL('footer.js?v=20261227-theme-fix',document.currentScript?.src||location.href).href;sharedFooterScript.async=false;document.head.append(sharedFooterScript);
 if(new URLSearchParams(location.search).get('admin-preview')==='1'&&window.parent!==window){const previewBridgeScript=document.createElement('script');previewBridgeScript.src=new URL('admin-preview-bridge.js',document.currentScript?.src||location.href).href;document.head.append(previewBridgeScript);}
 const localApiPort=['3000','8080'].includes(location.port)?'18001':(location.port||'18001');
 const localApiBase=['localhost','127.0.0.1'].includes(location.hostname)?`${location.protocol}//${location.hostname}:${localApiPort}`:'';
@@ -8,13 +8,135 @@ const configuredApiBase=typeof window.ITCLUB_API_BASE==='string'?window.ITCLUB_A
 const API_BASE = configuredApiBase.replace(/\/+$/, '');
 document.querySelectorAll('img[src="assets/logo.jpeg"],img[src="/assets/logo.jpeg"]').forEach(image=>{image.src='assets/logo.png';});
 const mobileToggle=document.getElementById('mobileToggle'),navLinks=document.getElementById('navLinks');
-if(navLinks){const currentPage=location.pathname.split('/').pop()||'index.html';if(!navLinks.querySelector('a[href="index.html#about"],a[href="/index.html#about"]')){const item=document.createElement('li'),link=document.createElement('a'),home=navLinks.querySelector('a[href="index.html"],a[href="/index.html"]')?.closest('li');link.href='index.html#about';link.textContent='About Us';item.append(link);if(home)home.after(item);else navLinks.prepend(item);}if(!navLinks.querySelector('a[href="results.html"],a[href="/results.html"]')){const item=document.createElement('li'),link=document.createElement('a');link.href='results.html';link.textContent='Results';if(currentPage==='results.html'){link.classList.add('active');link.setAttribute('aria-current','page');}item.append(link);navLinks.append(item);}const teamLink=navLinks.querySelector('a[href="team.html"],a[href="/team.html"]');if(teamLink)teamLink.textContent='Our Team';}const joinCta=document.querySelector('.nav-actions a[href="join.html"],.nav-actions a[href="/join.html"]');if(joinCta)joinCta.textContent='Join Club';
-if(mobileToggle&&navLinks) mobileToggle.addEventListener('click',()=>{const open=navLinks.classList.toggle('open');mobileToggle.setAttribute('aria-expanded',String(open));});
+if(navLinks){
+ const currentPage=location.pathname.split('/').pop()||'index.html';
+ if(!navLinks.querySelector('a[href="index.html#about"],a[href="/index.html#about"]')){
+  const item=document.createElement('li'),link=document.createElement('a'),home=navLinks.querySelector('a[href="index.html"],a[href="/index.html"]')?.closest('li');
+  link.href='index.html#about';link.textContent='About Us';item.append(link);if(home)home.after(item);else navLinks.prepend(item);
+ }
+ if(!navLinks.querySelector('a[href="results.html"],a[href="/results.html"]')){
+  const item=document.createElement('li'),link=document.createElement('a');link.href='results.html';link.textContent='Results';
+  if(currentPage==='results.html'){link.classList.add('active');link.setAttribute('aria-current','page');}item.append(link);navLinks.append(item);
+ }
+ const teamLink=navLinks.querySelector('a[href="team.html"],a[href="/team.html"]');if(teamLink)teamLink.textContent='Our Team';
+}
+const joinCta=document.querySelector('.nav-actions a[href="join.html"],.nav-actions a[href="/join.html"]');if(joinCta)joinCta.textContent='Join Club';
+const navLinkLabels={home:'Home',about:'About Us',events:'Events',projects:'Projects','code-lab':'Code Lab',team:'Our Team',results:'Results'};
+const navScrambleTimers=new WeakMap();
+function navThemeKey(link){
+ const target=new URL(link.getAttribute('href')||'',location.href),page=target.pathname.replace(/\/+$/,'').split('/').pop()?.toLowerCase();
+ if(page==='index.html'&&target.hash==='#about')return 'about';
+ return ({'index.html':'home','events.html':'events','projects.html':'projects','programs.html':'code-lab','team.html':'team','results.html':'results'})[page]||null;
+}
+function measureNavLinkWidth(link){
+ const baseWidth=Number(link.dataset.navBaseWidth)||link.getBoundingClientRect().width,probe=document.createElement('span');
+ probe.style.cssText='position:fixed;left:-10000px;top:0;visibility:hidden;white-space:pre;font:500 .74rem "JetBrains Mono",ui-monospace,monospace;';
+ probe.textContent=`> ${link.dataset.navLabel}_`;document.body.append(probe);
+ link.dataset.navReservedWidth=String(Math.ceil(Math.max(baseWidth,probe.getBoundingClientRect().width+28)));probe.remove();
+}
+function setNavLinkWidths(){
+ if(!navLinks)return;
+ const compact=window.matchMedia('(max-width: 720px)').matches;
+ navLinks.querySelectorAll('a[data-nav-theme]').forEach(link=>link.style.setProperty('--nav-link-width',compact?'100%':`${link.dataset.navReservedWidth}px`));
+}
+function styleNavLinks(){
+ if(!navLinks)return;
+ navLinks.querySelectorAll('a[href]').forEach(link=>{
+  if(link.dataset.navTheme)return;
+  const key=navThemeKey(link);if(!key)return;
+  const label=navLinkLabels[key],baseWidth=link.getBoundingClientRect().width;
+  link.dataset.navTheme=key;link.dataset.navLabel=label;link.dataset.navBaseWidth=String(baseWidth);link.setAttribute('aria-label',label);
+  const prompt=document.createElement('span'),text=document.createElement('span'),cursor=document.createElement('span'),scanline=document.createElement('span');
+  prompt.className='nav-prompt';prompt.setAttribute('aria-hidden','true');prompt.textContent='> ';
+  text.className='nav-label';text.setAttribute('aria-hidden','true');text.textContent=label;
+  cursor.className='nav-cursor';cursor.setAttribute('aria-hidden','true');cursor.textContent='_';
+  scanline.className='nav-scanline';scanline.setAttribute('aria-hidden','true');link.replaceChildren(prompt,text,cursor,scanline);
+  measureNavLinkWidth(link);
+ });
+ setNavLinkWidths();
+}
+function scrambleNavLabel(link){
+ if(!window.matchMedia('(hover: hover) and (pointer: fine)').matches||window.matchMedia('(prefers-reduced-motion: reduce)').matches)return;
+ const label=link.querySelector('.nav-label'),realText=link.dataset.navLabel;if(!label||!realText)return;
+ const existingTimer=navScrambleTimers.get(link);if(existingTimer)clearInterval(existingTimer);
+ const alphabet='01∆<>[]{}#$%';let frame=0;link.classList.add('is-decoding');
+ const timer=setInterval(()=>{
+  frame++;
+  if(frame>=8){clearInterval(timer);navScrambleTimers.delete(link);label.textContent=realText;link.classList.remove('is-decoding');return;}
+  label.textContent=[...realText].map((character,index)=>character===' '?' ':alphabet[(frame*5+index*3)%alphabet.length]).join('');
+ },32);
+ navScrambleTimers.set(link,timer);
+}
+styleNavLinks();
+const activeNavLink=()=>navLinks?.querySelector('a.active')||null;
+let navPillTarget=null;
+function updateNavPill(link=activeNavLink(),forceAccent=false){
+ if(!navLinks)return;
+ if(!link||!navLinks.contains(link)){
+  navPillTarget=null;navLinks.removeAttribute('data-pill-visible');navLinks.removeAttribute('data-pill-accent');navLinks.style.removeProperty('--nav-pill-color');return;
+ }
+ const linkRect=link.getBoundingClientRect(),linksRect=navLinks.getBoundingClientRect();
+ navPillTarget=link;
+ const accented=forceAccent||link.matches(':hover, :focus-visible, :active');
+ const pillColor=accented?getComputedStyle(link).getPropertyValue('--nav-color').trim():getComputedStyle(link).color;
+ navLinks.style.setProperty('--nav-pill-color',pillColor);
+ if(accented)navLinks.setAttribute('data-pill-accent','true');else navLinks.removeAttribute('data-pill-accent');
+ navLinks.style.setProperty('--nav-pill-x',`${linkRect.left-linksRect.left}px`);
+ navLinks.style.setProperty('--nav-pill-y',`${linkRect.top-linksRect.top}px`);
+ navLinks.style.setProperty('--nav-pill-height',`${linkRect.height}px`);
+ navLinks.style.setProperty('--nav-pill-scale',String(linkRect.width/Math.max(navLinks.clientWidth,1)));
+ navLinks.setAttribute('data-pill-visible','true');
+}
+function restoreNavPill(){
+ const focused=document.activeElement instanceof Element?document.activeElement.closest('.nav-links a:focus-visible'):null;
+ updateNavPill(focused&&navLinks?.contains(focused)?focused:activeNavLink());
+}
+if(navLinks){
+ let pressedTouchNavLink=null;
+ const setNavOrder=()=>[...navLinks.children].forEach((item,index)=>item.style.setProperty('--nav-index',index));
+ setNavOrder();new MutationObserver(()=>{setNavOrder();styleNavLinks();}).observe(navLinks,{childList:true});
+ if(window.matchMedia('(hover: hover) and (pointer: fine)').matches){
+  navLinks.addEventListener('pointerover',event=>{
+   if(event.pointerType==='touch')return;
+   const link=event.target instanceof Element?event.target.closest('a'):null;
+   if(link&&navLinks.contains(link)){updateNavPill(link);if(!(event.relatedTarget instanceof Node&&link.contains(event.relatedTarget)))scrambleNavLabel(link);}
+  });
+  navLinks.addEventListener('pointerleave',restoreNavPill);
+ }
+ navLinks.addEventListener('focusin',event=>{
+  const link=event.target instanceof Element?event.target.closest('a'):null;
+  if(link&&navLinks.contains(link)){if(link.matches(':focus-visible')){updateNavPill(link);scrambleNavLabel(link);}else restoreNavPill();}
+ });
+ navLinks.addEventListener('focusout',()=>requestAnimationFrame(restoreNavPill));
+ navLinks.addEventListener('pointerdown',event=>{
+  if(event.pointerType!=='touch')return;
+  const link=event.target instanceof Element?event.target.closest('a'):null;
+  if(link&&navLinks.contains(link)){pressedTouchNavLink=link;updateNavPill(link,true);}
+ });
+ const restorePressedTouchNavLink=()=>{if(!pressedTouchNavLink)return;pressedTouchNavLink=null;restoreNavPill();};
+ document.addEventListener('pointerup',restorePressedTouchNavLink);
+ document.addEventListener('pointercancel',restorePressedTouchNavLink);
+ updateNavPill();
+ window.addEventListener('resize',()=>{setNavLinkWidths();updateNavPill(navPillTarget||activeNavLink());},{passive:true});
+ document.fonts?.ready.then(()=>{navLinks.querySelectorAll('a[data-nav-theme]').forEach(measureNavLinkWidth);setNavLinkWidths();updateNavPill(navPillTarget||activeNavLink());});
+}
+if(mobileToggle&&navLinks){
+ mobileToggle.setAttribute('aria-expanded','false');
+ mobileToggle.addEventListener('click',()=>{const open=navLinks.classList.toggle('open');mobileToggle.setAttribute('aria-expanded',String(open));});
+}
 const navbarWrapper=document.querySelector('.navbar-wrapper');let lastScrollY=window.scrollY;
-if(navbarWrapper) window.addEventListener('scroll',()=>{const y=window.scrollY;if(y<=10||y<lastScrollY)navbarWrapper.classList.remove('nav-hidden');else if(y>lastScrollY)navbarWrapper.classList.add('nav-hidden');lastScrollY=y;},{passive:true});
+if(navbarWrapper){
+ navbarWrapper.classList.add('navbar-entering');
+ window.addEventListener('scroll',()=>{
+  const y=window.scrollY;
+  navbarWrapper.classList.toggle('nav-scrolled',y>10);
+  if(y<=10||y<lastScrollY)navbarWrapper.classList.remove('nav-hidden');else if(y>lastScrollY)navbarWrapper.classList.add('nav-hidden');
+  lastScrollY=y;
+ },{passive:true});
+}
 const themeToggle=document.getElementById('themeToggle');
 if(localStorage.getItem('it-club-theme')==='light')document.documentElement.setAttribute('data-theme','light');
-if(themeToggle)themeToggle.addEventListener('click',()=>{const light=document.documentElement.getAttribute('data-theme')==='light';if(light){document.documentElement.removeAttribute('data-theme');localStorage.setItem('it-club-theme','dark');showToast('Dark theme enabled');}else{document.documentElement.setAttribute('data-theme','light');localStorage.setItem('it-club-theme','light');showToast('Light theme enabled');}});
+if(themeToggle)themeToggle.addEventListener('click',()=>{const light=document.documentElement.getAttribute('data-theme')==='light';if(light){document.documentElement.removeAttribute('data-theme');localStorage.setItem('it-club-theme','dark');showToast('Dark theme enabled');}else{document.documentElement.setAttribute('data-theme','light');localStorage.setItem('it-club-theme','light');showToast('Light theme enabled');}restoreNavPill();});
 function showTeamPhotoFallback(image){image.hidden=true;image.closest('.team-photo-wrap')?.querySelector('.team-avatar')?.classList.add('fallback-visible');}
 document.querySelectorAll('.team-photo').forEach(image=>{image.addEventListener('error',()=>showTeamPhotoFallback(image),{once:true});if(image.complete&&image.naturalWidth===0)showTeamPhotoFallback(image);});
 const toast=document.getElementById('toast');function showToast(msg){if(!toast)return;toast.textContent=msg;toast.classList.add('show');setTimeout(()=>toast.classList.remove('show'),3500);}
@@ -84,8 +206,6 @@ function openMember(card){if(!memberModal||!memberContent)return;const img=card.
 document.querySelectorAll('.team-card').forEach(card=>{card.setAttribute('tabindex','0');card.setAttribute('role','button');card.addEventListener('click',()=>openMember(card));card.addEventListener('keydown',e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();openMember(card);}});});
 document.querySelector('[data-close-member]')?.addEventListener('click',()=>{memberModal?.classList.remove('open');memberModal?.setAttribute('aria-hidden','true');});
 memberModal?.addEventListener('click',e=>{if(e.target===memberModal){memberModal.classList.remove('open');memberModal.setAttribute('aria-hidden','true');}});
-// The terminal trigger asks the local FastAPI development service to launch the native Tkinter app.
-
 // Code Lab: load the local isolated runner and keep legacy page behavior out of the host page.
 if (document.getElementById("codeEditor")) {
   window.ITCLUB_LEGACY_CODELAB_REPLACED = true;

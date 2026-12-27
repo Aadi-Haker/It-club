@@ -34,18 +34,10 @@ function createWorker(options: {
     runPython: vi.fn(),
     runPythonAsync: vi.fn(async () => options.onPythonRun?.({ stdin, globals })),
   };
-  const database = { exec: vi.fn(() => options.sqlResults || []), close: vi.fn() };
+  const database = { create_function: vi.fn(), exec: vi.fn(() => options.sqlResults || []), close: vi.fn() };
   const sqlRuntime = { Database: vi.fn(function () { return database; }) };
-  const typeScriptCompiler = {
-    ScriptTarget: { Latest: 99, ES2020: 7 },
-    ModuleKind: { None: 0 },
-    DiagnosticCategory: { Error: 1 },
-    createSourceFile: vi.fn(() => ({ externalModuleIndicator: undefined })),
-    transpileModule: vi.fn((code: string) => ({ outputText: code.replace(/: number/g, ""), diagnostics: [] })),
-  };
   const self = {
     postMessage: (message: { kind: string; text?: string; runId?: number; line?: number }) => messages.push(message),
-    ts: typeScriptCompiler,
   };
   const importScripts = vi.fn();
   const loadPyodide = vi.fn(async () => pyodide);
@@ -70,7 +62,7 @@ describe("legacy Code Lab browser worker", () => {
     expect(legacyScript).not.toContain("frame.src = `/code-runner.html");
     expect(localWorkerScript).toContain('new Function("console", "input", "readLine"');
     expect(localWorkerScript).toContain("pyodide.runPythonAsync(data.code)");
-    expect(localWorkerScript).toContain("compiler.transpileModule(data.code");
+    expect(localWorkerScript).not.toContain("transpileModule");
   });
 
   it("routes typed Python stdin through setStdin, flushes prompts, and resets per run", async () => {
@@ -123,18 +115,14 @@ describe("legacy Code Lab browser worker", () => {
     expect(worker.messages.at(-1)?.kind).toBe("complete");
   });
 
-  it("transpiles local TypeScript before using the JavaScript terminal protocol", async () => {
+  it("rejects container-backed TypeScript in the browser-only worker", async () => {
     const worker = createWorker();
     await worker.self.onmessage({ data: {
-      kind: "run", runId: 7, language: "typescript", code: "const value: number = Number(input()); console.log(value * 2);",
-      stdinBuffer: makeInputBuffer("21"),
-      typescriptBaseUrl: "http://127.0.0.1:18001/assets/vendor/typescript/5.9.3/",
+      kind: "run", runId: 7, language: "typescript", code: "console.log('not a browser-worker runtime');",
     } });
-    expect(worker.importScripts).toHaveBeenCalledWith("http://127.0.0.1:18001/assets/vendor/typescript/5.9.3/typescript.js");
-    expect(worker.self.ts.transpileModule).toHaveBeenCalledOnce();
-    expect(worker.messages.some(({ kind }) => kind === "stdin-wait")).toBe(true);
-    expect(worker.messages.find(({ kind }) => kind === "output")?.text).toBe("42");
-    expect(worker.messages.at(-1)?.kind).toBe("complete");
+    expect(worker.importScripts).not.toHaveBeenCalled();
+    expect(worker.messages.at(-1)?.kind).toBe("error");
+    expect(worker.messages.at(-1)?.text).toContain("This local worker does not support the selected language.");
   });
 
   it("executes SQL in a fresh in-memory SQLite database and bounds output chunks", async () => {
@@ -144,6 +132,7 @@ describe("legacy Code Lab browser worker", () => {
       sqljsBaseUrl: "http://127.0.0.1:18001/assets/vendor/sqljs/",
     } });
     expect(worker.importScripts).toHaveBeenCalledWith("http://127.0.0.1:18001/assets/vendor/sqljs/sql-wasm.js");
+    expect(worker.database.create_function).toHaveBeenCalledWith("input", expect.any(Function));
     expect(worker.database.exec).toHaveBeenCalledWith("CREATE TABLE students(name TEXT); SELECT name FROM students;");
     expect(worker.database.close).toHaveBeenCalledOnce();
     expect(worker.messages.filter(({ kind }) => kind === "output").map(({ text }) => text).join("")).toContain("Grace");
@@ -173,10 +162,12 @@ describe("legacy Code Lab browser worker", () => {
     expect(formatter("ValueError: invalid value", "python")).toBe("ValueError: invalid value");
   });
 
-  it("keeps unsupported languages unavailable and removes the separate input field", () => {
-    expect(legacyScript).toContain('const localLanguages = new Set(["Python", "JavaScript", "HTML", "SQL", "TypeScript"])');
-    expect(legacyScript).toContain('const TYPESCRIPT_BASE_URL = new URL("/assets/vendor/typescript/5.9.3/", window.location.href).href');
-    expect(legacyScript).toContain("typescriptBaseUrl: TYPESCRIPT_BASE_URL");
+  it("keeps browser and container runtimes separate and removes the separate input field", () => {
+    expect(legacyScript).toContain('const localLanguages = new Set(["Python", "JavaScript", "HTML", "SQL"])');
+    expect(legacyScript).toContain('const containerLanguages = new Set(["Java", "C", "C++", "C#", "PHP", "Swift", "Kotlin", "TypeScript", "Go", "Rust", "Scala", "Dart", "R", "Ruby"])');
+    expect(legacyScript).toContain("verifiedContainerLanguages.has(language)");
+    expect(legacyScript).not.toContain("TYPESCRIPT_BASE_URL");
+    expect(legacyScript).not.toContain("typescriptBaseUrl");
     expect(legacyScript).toContain("Unavailable: no local runtime");
     expect(legacyScript).toContain('editorTab.textContent = "Editor"');
     expect(legacyScript).toContain('outputTab.textContent = "Output"');

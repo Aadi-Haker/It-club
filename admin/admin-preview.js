@@ -34,6 +34,7 @@
   let previewReady = false;
   let currentTheme = localStorage.getItem("it-club-theme") === "light" ? "light" : "dark";
   let originalSettings = null;
+  let originalSiteContent = null;
   let settingsRequestWrapped = false;
   let tableDataAnnotationsInstalled = false;
   let editorDebounce = 0;
@@ -92,7 +93,7 @@
 
   function draftForPreview() {
     if (selectedDraftKey && drafts.has(selectedDraftKey)) return drafts.get(selectedDraftKey);
-    const candidate = [...drafts.values()].reverse().find((draft) => draft.kind === kindByResource[current] || draft.kind === current);
+    const candidate = [...drafts.values()].reverse().find((draft) => draft.kind === kindByResource[current] || draft.kind === current || (current === "settings" && ["site-settings", "site-content"].includes(draft.kind)));
     return candidate || null;
   }
 
@@ -101,6 +102,11 @@
     if (draft.kind === "site-settings") {
       frameTarget("index.html");
       postToPreview({ kind: "site-settings", settings: draft.settings, changedKeys: draft.changedKeys, focusSection: "footer" });
+      return;
+    }
+    if (draft.kind === "site-content") {
+      frameTarget("index.html");
+      postToPreview({ kind: "site-content", content: draft.content });
       return;
     }
     const targetPage = draft.kind === "content" && draft.data.slug !== "home" ? "index.html" : pagesByResource[current] || pagesByResource[draft.kind === "event" ? "events" : draft.kind] || "index.html";
@@ -246,6 +252,11 @@
         const form = document.getElementById("siteSettingsForm");
         if (form && !drafts.has("site-settings")) syncSettingsForm(form);
       }
+      if (path === "/api/super-admin/site-content" && (options.method || "GET").toUpperCase() === "GET") {
+        originalSiteContent = structuredClone(result);
+        const form = document.getElementById("siteContentForm");
+        if (form && !drafts.has("site-content")) syncSiteContentForm(form);
+      }
       return result;
     };
     settingsRequestWrapped = true;
@@ -255,10 +266,13 @@
     if (typeof window.load !== "function" || window.load.adminPreviewWrapped) return;
     const priorLoad = window.load;
     const wrapped = async (key) => {
-      setTargetForResource(key);
+      const previewResource = key === "settings" ? "site-settings" : key;
+      const previewable = editableResources.has(previewResource) || previewResource === "site-settings";
+      if (previewable && !workspace) createWorkspace();
+      if (previewable) setTargetForResource(previewResource);
       const result = await priorLoad(key);
       if (principal && current === key) {
-        const settingsDraft = key === "site-settings" ? drafts.get("site-settings") : null;
+        const settingsDraft = previewResource === "site-settings" ? drafts.get("site-settings") : null;
         const settingsForm = settingsDraft ? document.getElementById("siteSettingsForm") : null;
         if (settingsForm) {
           for (const [setting, value] of Object.entries(settingsDraft.settings)) {
@@ -266,7 +280,10 @@
             if (field) field.value = value || "";
           }
         }
-        enhanceContent(key);
+        const contentDraft = previewResource === "site-settings" ? drafts.get("site-content") : null;
+        const contentForm = contentDraft ? document.getElementById("siteContentForm") : null;
+        if (contentForm) contentForm.elements.namedItem("content").value = JSON.stringify(contentDraft.content, null, 2);
+        enhanceContent(previewResource);
         const draft = draftForPreview();
         if (draft && previewReady) showDraftInPreview(draft);
       }
@@ -301,16 +318,19 @@
       if (key) button.dataset.adminPreviewResource = key;
     });
     window.buildNav = () => {
+      const group = typeof window.adminNavGroup === "function" ? window.adminNavGroup(current) : current;
       nav.querySelectorAll("button[data-admin-preview-resource]").forEach((button) => {
-        button.classList.toggle("active", button.dataset.adminPreviewResource === current);
+        const active = button.dataset.adminPreviewResource === current || button.dataset.adminPreviewResource === group;
+        button.classList.toggle("active", active);
+        button.setAttribute("aria-current", active ? "page" : "false");
       });
     };
   }
 
   function setTargetForResource(resource) {
-    const targetKind = kindByResource[resource] || resource;
+    const targetKind = resource === "settings" || resource === "site-settings" ? "site-content" : kindByResource[resource] || resource;
     const selected = selectedDraftKey ? drafts.get(selectedDraftKey) : null;
-    if (selected && selected.kind !== targetKind) {
+    if (selected && selected.kind !== targetKind && !(targetKind === "site-content" && selected.kind === "site-settings")) {
       selectedDraftKey = null;
       if (editorPanel) editorPanel.hidden = true;
       editorForm = null;
@@ -318,7 +338,10 @@
     }
     const target = pagesByResource[resource] || "index.html";
     frameTarget(target);
-    if (resource === "site-settings" && originalSettings) postToPreview({ kind: "site-settings", settings: originalSettings, changedKeys: [], focusSection: "footer" });
+    if (resource === "site-settings" || resource === "settings") {
+      if (originalSettings) postToPreview({ kind: "site-settings", settings: originalSettings, changedKeys: [], focusSection: "footer" });
+      if (originalSiteContent) postToPreview({ kind: "site-content", content: originalSiteContent });
+    }
   }
 
   function ensureRecordControls(resource) {
@@ -360,8 +383,8 @@
   }
 
   function enhanceContent(resource) {
-    if (!principal || !mounted || current !== resource) return;
-    if (resource === "site-settings") {
+    if (!principal || !mounted || (current !== resource && !(current === "settings" && resource === "site-settings"))) return;
+    if (resource === "site-settings" || resource === "settings") {
       const form = document.getElementById("siteSettingsForm");
       if (form) installRequestObserver();
       return;
@@ -519,20 +542,23 @@
       editorDebounce = window.setTimeout(() => updateSelectedDraftFromForm(), 130);
     }
     if (event.target?.matches?.("#siteSettingsForm input")) updateSiteSettingsDraft();
+    if (event.target?.matches?.("#siteContentForm textarea")) updateSiteContentDraft();
   }
 
   function onEditorChange(event) {
     if (event.target?.matches?.("[data-content-field]")) updateSelectedDraftFromForm();
     if (event.target?.matches?.("#siteSettingsForm input")) updateSiteSettingsDraft();
+    if (event.target?.matches?.("#siteContentForm textarea")) updateSiteContentDraft();
   }
 
   function onSettingsSubmit(event) {
     const form = event.target;
-    if (!(form instanceof HTMLFormElement) || form.id !== "siteSettingsForm" || !principal) return;
+    if (!(form instanceof HTMLFormElement) || !["siteSettingsForm", "siteContentForm"].includes(form.id) || !principal) return;
     event.preventDefault();
     event.stopImmediatePropagation();
-    updateSiteSettingsDraft();
-    const status = form.querySelector("#siteSettingsStatus");
+    if (form.id === "siteSettingsForm") updateSiteSettingsDraft();
+    else updateSiteContentDraft();
+    const status = form.querySelector("[role='status']");
     if (status) status.textContent = "Saved as a private preview draft. Click Publish in the preview panel to make it public.";
   }
 
@@ -595,6 +621,12 @@
     updateSiteSettingsDraft();
   }
 
+  function syncSiteContentForm(form) {
+    if (!originalSiteContent) return;
+    const field = form.elements.namedItem("content");
+    if (field && document.activeElement !== field) field.value = JSON.stringify(originalSiteContent, null, 2);
+  }
+
   function updateSiteSettingsDraft() {
     const form = document.getElementById("siteSettingsForm");
     if (!form || !originalSettings) return;
@@ -613,6 +645,34 @@
     frameTarget("index.html");
     postToPreview({ kind: "site-settings", settings: values, changedKeys, focusSection: "footer" });
     refreshDraftActions();
+  }
+
+  function updateSiteContentDraft() {
+    const form = document.getElementById("siteContentForm");
+    const status = form?.querySelector("[role='status']");
+    const field = form?.elements.namedItem("content");
+    if (!form || !field || !originalSiteContent) return;
+    let content;
+    try { content = JSON.parse(field.value); }
+    catch { if (status) status.textContent = "Content JSON is not valid yet; fix syntax before publishing."; return; }
+    if (!content || Array.isArray(content) || typeof content !== "object") {
+      if (status) status.textContent = "Content must be a JSON object.";
+      return;
+    }
+    if (JSON.stringify(content) === JSON.stringify(originalSiteContent)) {
+      drafts.delete("site-content");
+      if (selectedDraftKey === "site-content") selectedDraftKey = null;
+      postToPreview({ kind: "site-content", content: originalSiteContent });
+      refreshDraftActions();
+      return;
+    }
+    const draft = { key: "site-content", kind: "site-content", content, name: "Website content" };
+    drafts.set("site-content", draft);
+    selectedDraftKey = "site-content";
+    frameTarget("index.html");
+    postToPreview({ kind: "site-content", content });
+    refreshDraftActions();
+    if (status) status.textContent = "Private preview updated; visitors still see published content.";
   }
 
   async function stageRecordAction(action, button) {
@@ -678,6 +738,9 @@
         if (draft.kind === "site-settings") {
           await window.req("/api/super-admin/site-settings", { method: "PUT", headers: { "X-CSRF-Token": csrf() }, body: JSON.stringify(draft.settings) });
           originalSettings = { ...draft.settings };
+        } else if (draft.kind === "site-content") {
+          const result = await window.req("/api/super-admin/site-content", { method: "PUT", headers: { "X-CSRF-Token": csrf() }, body: JSON.stringify({ content: draft.content }) });
+          originalSiteContent = structuredClone(result.content);
         } else {
           const data = { ...draft.data };
           if (draft.imageFile) {
@@ -708,6 +771,7 @@
     editorForm = null;
     refreshDraftActions();
     postToPreview({ action: "reset", kind: "site-settings", settings: originalSettings || {} });
+    if (originalSiteContent) postToPreview({ action: "reset", kind: "site-content", content: originalSiteContent });
     if (typeof window.load === "function" && current) await window.load(current);
     setPreviewStatus("Published. The public page now uses the saved content.");
   }
@@ -720,6 +784,8 @@
     objectUrls.clear();
     const form = document.getElementById("siteSettingsForm");
     if (form && originalSettings) syncSettingsForm(form);
+    const siteContentForm = document.getElementById("siteContentForm");
+    if (siteContentForm && originalSiteContent) syncSiteContentForm(siteContentForm);
     if (editorPanel) editorPanel.hidden = true;
     editorForm = null;
     editorError = null;
@@ -728,6 +794,7 @@
     if (typeof window.load === "function" && current) await window.load(current);
     frameTarget(pagesByResource[current] || "index.html");
     if (previewFrame?.contentWindow && previewReady) postToPreview({ action: "reset", kind: "site-settings", settings: originalSettings || {} });
+    if (previewFrame?.contentWindow && previewReady && originalSiteContent) postToPreview({ action: "reset", kind: "site-content", content: originalSiteContent });
     refreshDraftActions();
   }
 
@@ -756,7 +823,10 @@
       setPreviewStatus(drafts.size ? `${drafts.size} unpublished change${drafts.size === 1 ? "" : "s"} · private draft` : "No unpublished changes · showing the public version");
       const draft = draftForPreview();
       if (draft) showDraftInPreview(draft);
-      else if (current === "site-settings" && originalSettings) postToPreview({ kind: "site-settings", settings: originalSettings, changedKeys: [], focusSection: "footer" });
+      else if ((current === "site-settings" || current === "settings") && originalSettings) {
+        postToPreview({ kind: "site-settings", settings: originalSettings, changedKeys: [], focusSection: "footer" });
+        if (originalSiteContent) postToPreview({ kind: "site-content", content: originalSiteContent });
+      }
       resizePreview();
     } else if (message.type === "itclub-admin-preview-denied") {
       previewReady = false;
@@ -784,15 +854,17 @@
       if (!session?.is_super_admin || session.acting_as) return;
       principal = session;
       mounted = true;
-      createWorkspace();
       installRequestObserver();
       installTableDataAnnotations();
       installStableNavigation();
       wrapLoad();
       window.addEventListener("message", onFrameMessage);
       window.addEventListener("beforeunload", onBeforeUnload);
-      setTargetForResource(current || "overview");
-      window.setTimeout(() => enhanceContent(current), 0);
+      if (editableResources.has(current) || current === "site-settings" || current === "settings") {
+        createWorkspace();
+        setTargetForResource(current === "settings" ? "site-settings" : current);
+        window.setTimeout(() => enhanceContent(current === "settings" ? "site-settings" : current), 0);
+      }
     } catch {}
   }
 

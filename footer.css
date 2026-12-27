@@ -308,6 +308,25 @@ body > main {
   text-align: center;
   overflow-wrap: anywhere;
 }
+
+.site-announcement {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 8px 14px;
+  width: min(1120px, calc(100% - 32px));
+  margin: 12px auto;
+  padding: 11px 16px;
+  border: 1px solid var(--footer-border);
+  border-radius: 12px;
+  background: var(--footer-control-bg);
+  color: var(--footer-body);
+  text-align: center;
+}
+
+.site-announcement strong { color: var(--footer-text); }
+.site-announcement a { color: var(--footer-accent-color); font-weight: 700; }
 .club-footer-copyright a {
   color: var(--footer-accent-color);
   font-weight: 650;

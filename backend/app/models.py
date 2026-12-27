@@ -2,7 +2,7 @@ import secrets
 from datetime import datetime, timezone
 from typing import Optional
 
-from sqlalchemy import Boolean, DateTime, ForeignKey, Integer, JSON, String, Text
+from sqlalchemy import Boolean, DateTime, ForeignKey, Integer, JSON, String, Text, UniqueConstraint
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 
@@ -21,6 +21,8 @@ class Record(Base):
     payload: Mapped[dict] = mapped_column(JSON, default=dict)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), onupdate=lambda: datetime.now(timezone.utc))
+    deleted_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True, default=None, index=True)
+    deleted_by: Mapped[Optional[str]] = mapped_column(String(120), nullable=True, default=None)
 
 
 class MembershipEmailGuard(Base):
@@ -41,6 +43,19 @@ class SiteSettings(Base):
     instagram_url: Mapped[str] = mapped_column(String(2048), default='', server_default='')
     discord_url: Mapped[str] = mapped_column(String(2048), default='', server_default='')
     newsletter_url: Mapped[str] = mapped_column(String(2048), default='', server_default='')
+    site_content: Mapped[dict] = mapped_column(JSON, default=dict)
+
+
+class ContentVersion(Base):
+    __tablename__ = 'content_versions'
+    __table_args__ = (UniqueConstraint('item_type','item_id','version',name='uq_content_versions_item_version'),)
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    item_type: Mapped[str] = mapped_column(String(32), index=True)
+    item_id: Mapped[str] = mapped_column(String(80), index=True)
+    version: Mapped[int] = mapped_column(Integer)
+    snapshot: Mapped[dict] = mapped_column(JSON, default=dict)
+    edited_by: Mapped[str] = mapped_column(String(120))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), index=True)
 
 
 class BackupRun(Base):
@@ -66,7 +81,20 @@ class Audit(Base):
     resource: Mapped[str] = mapped_column(String(80))
     resource_id: Mapped[str] = mapped_column(String(80), default='')
     detail: Mapped[str] = mapped_column(Text, default='')
+    role: Mapped[str] = mapped_column(String(16), default='unknown', server_default='unknown')
+    page: Mapped[str] = mapped_column(String(256), default='', server_default='')
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
+
+
+class RecycleBinItem(Base):
+    __tablename__ = 'recycle_bin_items'
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    item_type: Mapped[str] = mapped_column(String(32), index=True)
+    item_id: Mapped[str] = mapped_column(String(80), index=True)
+    label: Mapped[str] = mapped_column(String(200), default='')
+    snapshot: Mapped[dict] = mapped_column(JSON, default=dict)
+    deleted_by: Mapped[str] = mapped_column(String(120))
+    deleted_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), index=True)
 
 
 class AdminSession(Base):
@@ -91,6 +119,8 @@ class RbacAccount(Base):
     created_by: Mapped[str] = mapped_column(String(80))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), onupdate=lambda: datetime.now(timezone.utc))
+    deleted_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True, default=None, index=True)
+    deleted_by: Mapped[Optional[str]] = mapped_column(String(120), nullable=True, default=None)
 
 
 class MemberDraft(Base):
@@ -101,3 +131,5 @@ class MemberDraft(Base):
     payload: Mapped[dict] = mapped_column(JSON, default=dict)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), onupdate=lambda: datetime.now(timezone.utc))
+    deleted_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True, default=None, index=True)
+    deleted_by: Mapped[Optional[str]] = mapped_column(String(120), nullable=True, default=None)

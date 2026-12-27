@@ -1,15 +1,24 @@
-# GHOST Terminal browser app
+# GHOST Terminal
 
-The homepage overlay is a browser-native port inspired by `ghost_terminal_v2.py`. Opening it starts the local JavaScript UI loop, animated canvases, progress state, and an interactive command prompt in the same page; it does not need a backend connection.
+## Browser simulation
 
-The original Python file creates a Tkinter desktop window, which a regular browser cannot host. The browser port does not execute that file, Python snippets, a shell, PTY, compiler, or host actions. Its command prompt accepts only `help`, `status`, `clear`, `restart`, `panel 0` through `panel 9`, `dismiss`, `sound`, and `exit`; other input is rejected. No target addresses, credentials, or arbitrary commands are accepted or executed. The native Tkinter launcher remains separate.
+The Terminal-inspired UI button is available on the homepage to all visitors. Selecting it opens a full-screen overlay above the page and requests browser fullscreen. The browser port follows the panels, copy, colors, keyboard controls, animation intervals, alerts, sounds, and ten numbered screens in [`ghost_terminal_v2.py`](../ghost_terminal_v2.py).
 
-## Browser session controls
+This is a visual simulation only. It generates fictional terminal lines and graphics locally; it does not make terminal-related network requests, execute commands, evaluate user input, or inspect visitor data. The separate finite WebSocket demo is not used by this page.
 
-- Enter `help` in the prompt to list the built-in commands.
-- Press `Escape`, use the close button, or navigate back to close the overlay and stop its animation timers.
-- Browser back closes the overlay in the current tab; closing it with Escape or the close button restores focus to its trigger.
+## Controls
 
-## Local use
+- `0`–`9`: open the corresponding in-window panel.
+- `Esc`: close the whole terminal overlay.
+- `F11`: toggle browser fullscreen when supported.
+- `M`: mute or unmute synthesized sound and subsequent speech.
+- `Space`: restart the simulated sequence.
+- The visible `×` button closes the terminal; an inner panel has its own `×` to dismiss that panel.
 
-Serve the site over HTTP as described in the [README](../README.md#run-locally-windows--powershell), open the homepage, and select the terminal-inspired UI trigger. The browser app works without the API; unrelated website forms still need the API.
+Closing the terminal cancels its animation frame, timers, active Web Audio oscillators, and browser speech, restores page scrolling, exits fullscreen when possible, and returns focus to the trigger. Reopening creates a fresh session.
+
+## Browser differences
+
+The browser and Python versions are visually and behaviorally aligned, but browsers cannot guarantee the exact desktop experience: speech voice availability and pronunciation depend on the browser and operating system; Web Audio playback depends on browser audio policy and output hardware; font/emoji rendering varies by platform; and browser fullscreen requires a user gesture and may be unavailable or behave differently on some mobile browsers. If fullscreen is denied, the overlay still covers the viewport. The layout scales down to fit narrow and short screens.
+
+`ghost_terminal_v2.py` is retained as the source reference; the website does not start a Python/Tkinter process. Use the [local website instructions](../README.md#how-to-run-the-website-locally-windows--powershell) to open the homepage.

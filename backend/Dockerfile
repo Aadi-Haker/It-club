@@ -29,7 +29,7 @@ COPY --chown=app:app backend/alembic ./alembic
 COPY --chown=app:app backend/alembic.ini ./alembic.ini
 COPY --chown=app:app backend/scripts ./scripts
 COPY --chown=app:app 404.html 500.html index.html community.html code-runner.html events.html join.html programs.html projects.html results.html team.html footer.css footer.js /app/site/
-COPY --chown=app:app code-runner.js code-lab-legacy.js code-lab-worker.js styles.css script.js ghost-terminal.js /app/site/
+COPY --chown=app:app code-runner.js code-lab-legacy.js code-lab-worker.js ghost-terminal.js styles.css script.js /app/site/
 COPY --chown=app:app admin /app/site/admin
 COPY --chown=app:app assets /app/site/assets
 COPY --from=code-lab-assets --chown=app:app /vendor/node_modules/@xterm/xterm/lib/xterm.mjs /app/site/assets/vendor/xterm/xterm.mjs

@@ -269,6 +269,21 @@
       document.querySelector(".club-footer")?.scrollIntoView({ block: "start", behavior: "auto" });
       return;
     }
+    if (message.kind === "site-content") {
+      const content = message.content && typeof message.content === "object" && !Array.isArray(message.content) ? message.content : null;
+      if (!content) return;
+      if (typeof window.applyITClubSiteContent === "function") window.applyITClubSiteContent(content);
+      else {
+        const observer = new MutationObserver(() => {
+          if (typeof window.applyITClubSiteContent === "function") {
+            window.applyITClubSiteContent(content);
+            observer.disconnect();
+          }
+        });
+        observer.observe(document.documentElement, { childList: true, subtree: true });
+      }
+      return;
+    }
     const record = message.record;
     if (!record || typeof record !== "object" || !record.data || typeof record.data !== "object") return;
     const id = safeText(record.id, 80);
@@ -332,9 +347,10 @@
 
   function validPreviewMessage(data) {
     if (!data || typeof data !== "object" || data.type !== "itclub-admin-preview") return false;
-    try { if (JSON.stringify(data).length > 16000) return false; } catch { return false; }
+    try { if (JSON.stringify(data).length > 100000) return false; } catch { return false; }
     if (data.kind === "theme") return data.action === "theme";
     if (data.kind === "site-settings") return data.settings && typeof data.settings === "object";
+    if (data.kind === "site-content") return data.content && typeof data.content === "object" && !Array.isArray(data.content);
     if (!data.record || typeof data.record !== "object" || !["event", "project", "team", "content"].includes(data.kind)) return false;
     if (typeof data.record.id !== "string" || !/^[A-Za-z0-9_-]{1,80}$/.test(data.record.id)) return false;
     if (typeof data.record.status !== "string" || !data.record.data || typeof data.record.data !== "object" || Array.isArray(data.record.data)) return false;
@@ -348,6 +364,9 @@
   });
   window.addEventListener("itclub:published-content-loaded", () => {
     if (authorized && lastPreviewMessage && lastPreviewMessage.kind !== "site-settings") applyPreview(lastPreviewMessage);
+  });
+  window.addEventListener("itclub:site-content-loaded", () => {
+    if (authorized && lastPreviewMessage?.kind === "site-content") applyPreview(lastPreviewMessage);
   });
   window.addEventListener("itclub:footer-settings-loaded", () => {
     if (authorized && lastPreviewMessage?.kind === "site-settings") applyPreview(lastPreviewMessage);

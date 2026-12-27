@@ -6,7 +6,7 @@
 
 ## Executive summary
 
-This is an IT Club public website with eight legacy HTML routes, a browser-local/remote Code Lab, a separate administrator console, and a FastAPI API for member/event/contact records. The repository also contains an incremental Next.js frontend, but its homepage and catch-all routes redirect to the legacy site; `/code-lab` is its main standalone page. Current backend code has useful controls (origin allow-listing, CSRF checks for admin writes, request limits, rate limits, secure cookie options, and a restricted development-only native-terminal launcher), but the combined website is not yet demonstrated production-ready.
+This is an IT Club public website with eight legacy HTML routes, a browser-local/remote Code Lab, a separate administrator console, and a FastAPI API for member/event/contact records. The repository also contains an incremental Next.js frontend, but its homepage and catch-all routes redirect to the legacy site; `/code-lab` is its main standalone page. Current backend code has useful controls (origin allow-listing, CSRF checks for admin writes, request limits, rate limits, and secure cookie options), but the combined website is not yet demonstrated production-ready.
 
 Highest-priority owner review items are: the public selection-check endpoint reveals a selection state for a match on name/class/section; the legacy Code Lab sends arbitrary source to public compiler services for several languages; public forms collect personal/student details without a visible privacy/retention notice; and the public registration API does not verify that the submitted event is a published, open event. These are findings to triage and address in the new application, not edits to existing files.
 
@@ -16,7 +16,7 @@ Highest-priority owner review items are: the public selection-check endpoint rev
 | --- | --- | --- |
 | Public pages | HTML, CSS, browser JavaScript | Eight visitor-facing legacy pages, shared `styles.css`/`script.js`, local theme and interactive behavior. |
 | Backend | Python 3, FastAPI, Pydantic, SQLAlchemy, Alembic | REST API, request validation, persistence, administrator authentication, audit, rate limiting, media, and migrations. |
-| Native local demo | Python, Tkinter | GHOST Terminal desktop demo, launched only by a loopback development API request on Windows. |
+| Browser visual demo | HTML, CSS, Canvas, Web Audio, SpeechSynthesis | GHOST Terminal simulation on the homepage; `ghost_terminal_v2.py` remains its reference source and is not launched by the site. |
 | Incremental frontend | TypeScript, TSX, React 19, Next.js App Router | A partially built app; current root/catch-all routes redirect to the legacy server, while `/code-lab` is a standalone editor/catalog. |
 | Frontend data/UI libraries | TanStack React Query, Axios, Zod, Zustand, CodeMirror | Query handling for new home/events components, API wrapper, response validation, persisted theme store, and Code Lab editor. Zustand is present but its store is not used by the legacy pages. |
 | Styling/build | Hand-written CSS; Tailwind/PostCSS packages in frontend dependencies | `styles.css` is the primary public-site styling. Tailwind is installed but the reviewed page styles do not use Tailwind utility classes. |
@@ -30,7 +30,7 @@ No Express, GraphQL server, Prisma, MongoDB, JWT/OAuth identity service, WebSock
 
 | Route/source | Current purpose and behavior |
 | --- | --- |
-| `/`, `index.html` | IT Club home, hero and join/event calls to action, team preview, project/technology card, featured event fetched from API, contact form, theme switch, responsive navigation, and GHOST Terminal demo/launcher. |
+| `/`, `index.html` | IT Club home, hero and join/event calls to action, team preview, project/technology card, featured event fetched from API, contact form, theme switch, responsive navigation, and the browser-local GHOST Terminal simulation. |
 | `/community.html` | Developer-community information page. The source is one minified HTML line, so its full section-by-section text inventory is deferred to a source-preserving page comparison in Phase 2. |
 | `/events.html` | Upcoming/past filter, events loaded from API, registration modal/form, loading/empty/error states. |
 | `/projects.html` | Static project cards and Code Lab link; it does not contain a complete project portfolio API workflow. The primary navigation on this page omits the Code Lab item found on several other pages. |
@@ -78,7 +78,7 @@ Severity here is a proposed triage level based on source review, not a penetrati
 | Low/needs verification — uploads | Admin media uploads cap bytes, check declared MIME type and file signatures, use random filenames, and store outside source; signature checks do not decode/canonicalize images. | Keep uploads private and non-executable; decode/re-encode with pixel/dimension bounds if images are processed or publicly served; add malware/abuse policy only if appropriate. |
 | Low/needs verification — security headers | Next.js config/API middleware set several security headers, but no Content Security Policy is configured; legacy static hosting/header behavior depends on an unimplemented hosting edge. | Set and test a deployment-level CSP compatible with the editor/fonts; apply a consistent header policy to legacy pages, frontend, API, and media. |
 
-Positive controls observed: production API startup rejects weak/missing configuration and non-HTTPS/invalid origins, requires TLS Redis and explicit trusted proxy CIDRs; CORS disallows `*`; admin state-changing requests require CSRF token and allowed `Origin`; request body/upload limits and rate limits exist; sessions are revocable and HTTP-only/SameSite cookies are configured; audit records and CSV formula-injection protection exist; native terminal launch is development-only, loopback/origin-gated, fixed-script, no-shell, and disabled outside Windows development. These controls have not been independently penetration-tested.
+Positive controls observed: production API startup rejects weak/missing configuration and non-HTTPS/invalid origins, requires TLS Redis and explicit trusted proxy CIDRs; CORS disallows `*`; admin state-changing requests require CSRF token and allowed `Origin`; request body/upload limits and rate limits exist; sessions are revocable and HTTP-only/SameSite cookies are configured; audit records and CSV formula-injection protection exist. The GHOST Terminal homepage feature is a browser-local visual simulation; it does not start a native process or contact real targets. These controls have not been independently penetration-tested.
 
 ## Accessibility, performance, and SEO evidence
 

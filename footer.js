@@ -1,11 +1,18 @@
 (() => {
+  const scriptUrl = document.currentScript?.src;
+  if (scriptUrl && !document.querySelector('script[data-site-content-script]')) {
+    const siteContentScript = document.createElement('script');
+    siteContentScript.src = new URL('site-content.js?v=site-content-v1', scriptUrl).href;
+    siteContentScript.async = false;
+    siteContentScript.dataset.siteContentScript = 'true';
+    document.head.append(siteContentScript);
+  }
   if (document.querySelector(".club-footer")) return;
 
-  const scriptUrl = document.currentScript?.src;
   if (scriptUrl && !document.querySelector('link[data-club-footer-styles]')) {
     const stylesheet = document.createElement("link");
     stylesheet.rel = "stylesheet";
-    stylesheet.href = new URL("footer.css?v=copyright-bar", scriptUrl).href;
+    stylesheet.href = new URL("footer.css?v=20261227-theme-fix", scriptUrl).href;
     stylesheet.dataset.clubFooterStyles = "true";
     document.head.append(stylesheet);
   }
@@ -75,6 +82,7 @@
   const previousFooter = document.querySelector("footer.footer");
   if (previousFooter) previousFooter.replaceWith(footer);
   else document.body.append(footer);
+  window.dispatchEvent(new CustomEvent("itclub:footer-ready"));
 
   const localApiPort = ["3000", "8080"].includes(location.port) ? "18001" : (location.port || "18001");
   const localApiBase = ["localhost", "127.0.0.1"].includes(location.hostname) ? `${location.protocol}//${location.hostname}:${localApiPort}` : "";

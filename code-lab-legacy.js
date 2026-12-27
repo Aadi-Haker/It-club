@@ -20,8 +20,9 @@
   const OUTPUT_TRUNCATION_NOTICE = `\r\n[Output truncated at ${MAX_OUTPUT_CHARACTERS.toLocaleString()} characters; execution stopped.]`;
   const PYODIDE_BASE_URL = new URL("/assets/vendor/pyodide/", window.location.href).href;
   const SQLJS_BASE_URL = new URL("/assets/vendor/sqljs/", window.location.href).href;
-  const TYPESCRIPT_BASE_URL = new URL("/assets/vendor/typescript/5.9.3/", window.location.href).href;
-  const localLanguages = new Set(["Python", "JavaScript", "HTML", "SQL", "TypeScript"]);
+  const localLanguages = new Set(["Python", "JavaScript", "HTML", "SQL"]);
+  const containerLanguages = new Set(["Java", "C", "C++", "C#", "PHP", "Swift", "Kotlin", "TypeScript", "Go", "Rust", "Scala", "Dart", "R", "Ruby"]);
+  const verifiedContainerLanguages = new Set();
   let language = "Python";
   let currentRun = null;
   let currentRunId = 0;
@@ -34,6 +35,7 @@
   let monacoEditor = null;
   let waitingForInput = false;
   let typedInput = "";
+  let previewScriptUrls = [];
 
   const output = document.createElement("div");
   output.id = "codeOutput";
@@ -129,7 +131,11 @@
   const privacyNotice = document.querySelector(".editor-note");
   const privacyNoticeTemplate = document.getElementById("codeLabPrivacyNotice");
   if (privacyNotice && privacyNoticeTemplate) {
-    privacyNotice.textContent = privacyNoticeTemplate.content.textContent.trim();
+    const notice = privacyNoticeTemplate.content.textContent.trim().replace(
+      "Python, JavaScript, and TypeScript run in isolated browser workers; TypeScript is transpiled locally without semantic type-checking or module imports.",
+      "Python and JavaScript run in isolated browser workers.",
+    );
+    privacyNotice.textContent = `${notice} Java, C, C++, C#, PHP, Swift, Kotlin, TypeScript, Go, Rust, Scala, Dart, R, and Ruby run only in local isolated Docker containers, and remain disabled until their pinned runtime passes real smoke tests.`;
     privacyNotice.classList.add("code-lab-local-notice");
   }
 
@@ -141,26 +147,80 @@
     card.setAttribute("aria-label", `${card.dataset.language} is unavailable because no local execution runtime is enabled.`);
   });
 
+  function applyContainerLanguageStatus(statusData) {
+    const languageStates = statusData?.languages || {};
+    const dockerAvailable = statusData?.dockerAvailable === true;
+    for (const card of document.querySelectorAll(".language-card")) {
+      const cardLanguage = card.dataset.language;
+      if (!containerLanguages.has(cardLanguage)) continue;
+      const state = languageStates[cardLanguage];
+      const ready = dockerAvailable && state?.available === true;
+      const unavailableReason = dockerAvailable ? state?.reason : statusData?.message || "Docker execution service is unavailable";
+      if (ready) verifiedContainerLanguages.add(cardLanguage);
+      else verifiedContainerLanguages.delete(cardLanguage);
+      card.classList.toggle("language-unavailable", !ready);
+      const hint = card.querySelector("span");
+      if (hint) hint.textContent = ready ? "Docker runtime ready" : `Unavailable: ${unavailableReason || "Docker runtime not verified"}`;
+      card.setAttribute("aria-label", ready
+        ? `${cardLanguage} is available in a verified isolated Docker runtime.`
+        : `${cardLanguage} is unavailable: ${unavailableReason || "Docker runtime not verified"}`);
+    }
+  }
+
+  async function refreshContainerLanguageStatus() {
+    try {
+      const response = await fetch("/api/local/code-lab/status", { credentials: "omit", cache: "no-store" });
+      if (!response.ok) throw new Error("The local Docker execution service is unavailable.");
+      applyContainerLanguageStatus(await response.json());
+    } catch (error) {
+      applyContainerLanguageStatus({ message: error instanceof Error ? error.message : "The local Docker execution service is unavailable." });
+    } finally {
+      window.setTimeout(refreshContainerLanguageStatus, 10_000);
+    }
+  }
+
+  void refreshContainerLanguageStatus();
+
   const starters = {
-    Python: 'print("Hello, World!")',
-    JavaScript: 'console.log("Hello, World!");',
-    SQL: "SELECT 'Hello, World!' AS message;",
-    HTML: "<!doctype html>\n<h1>Hello, World!</h1>",
-    Java: 'public class Main {\n  public static void main(String[] args) {\n    System.out.println("Hello, World!");\n  }\n}',
-    C: '#include <stdio.h>\nint main(void) { puts("Hello, World!"); return 0; }',
-    "C++": '#include <iostream>\nint main() { std::cout << "Hello, World!\\n"; return 0; }',
-    "C#": 'using System;\nclass Program { static void Main() { Console.WriteLine("Hello, World!"); } }',
-    PHP: '<?php echo "Hello, World!";',
-    Swift: 'print("Hello, World!")',
-    Kotlin: 'fun main() { println("Hello, World!") }',
-    TypeScript: 'const message: string = "Hello, World!";\nconsole.log(message);',
-    Go: 'package main\nimport "fmt"\nfunc main() { fmt.Println("Hello, World!") }',
-    Rust: 'fn main() { println!("Hello, World!"); }',
-    Scala: 'object Main extends App { println("Hello, World!") }',
-    Dart: 'void main() { print("Hello, World!"); }',
-    R: 'cat("Hello, World!\\n")',
-    Ruby: 'puts "Hello, World!"',
+    Python: 'print("Hello, World!")\na = int(input("First number: "))\nb = int(input("Second number: "))\nc = int(input("Third number: "))\nprint("Largest:", max(a, b, c))',
+    JavaScript: 'console.log("Hello, World!");\nconsole.log("First number:"); const a = Number(input());\nconsole.log("Second number:"); const b = Number(input());\nconsole.log("Third number:"); const c = Number(input());\nconsole.log("Largest:", Math.max(a, b, c));',
+    SQL: "SELECT 'Hello, World!' AS message;\nSELECT MAX(CAST(input('First number: ') AS INTEGER), CAST(input('Second number: ') AS INTEGER), CAST(input('Third number: ') AS INTEGER)) AS largest;",
+    HTML: `<!doctype html>
+<meta charset="utf-8">
+<h1>Hello, World!</h1>
+<form id="largest-form">
+  <label>First number <input type="number" name="first" required></label>
+  <label>Second number <input type="number" name="second" required></label>
+  <label>Third number <input type="number" name="third" required></label>
+  <button>Find largest</button>
+</form>
+<p id="largest-result" aria-live="polite"></p>
+<script>
+document.querySelector("#largest-form").addEventListener("submit", (event) => {
+  event.preventDefault();
+  const numbers = [...new FormData(event.currentTarget).values()].map(Number);
+  document.querySelector("#largest-result").textContent = "Largest: " + Math.max(...numbers);
+});
+</script>`,
+    Java: 'import java.util.Scanner;\npublic class Main { public static void main(String[] args) { Scanner input = new Scanner(System.in); System.out.println("Hello, World!"); int a = input.nextInt(), b = input.nextInt(), c = input.nextInt(); System.out.println("Largest: " + Math.max(a, Math.max(b, c))); } }',
+    C: '#include <stdio.h>\nint main(void) { int a, b, c; puts("Hello, World!"); if (scanf("%d%d%d", &a, &b, &c) != 3) return 1; printf("Largest: %d\\n", a > b ? (a > c ? a : c) : (b > c ? b : c)); return 0; }',
+    "C++": '#include <algorithm>\n#include <iostream>\nint main() { int a, b, c; std::cout << "Hello, World!\\n"; if (!(std::cin >> a >> b >> c)) return 1; std::cout << "Largest: " << std::max({a, b, c}) << "\\n"; }',
+    "C#": 'using System;\nclass Program { static void Main() { Console.WriteLine("Hello, World!"); int a = int.Parse(Console.ReadLine()!); int b = int.Parse(Console.ReadLine()!); int c = int.Parse(Console.ReadLine()!); Console.WriteLine("Largest: " + Math.Max(a, Math.Max(b, c))); } }',
+    PHP: '<?php echo "Hello, World!\\n"; $a = (int) trim(fgets(STDIN)); $b = (int) trim(fgets(STDIN)); $c = (int) trim(fgets(STDIN)); echo "Largest: ", max($a, $b, $c), "\\n";',
+    Swift: 'print("Hello, World!")\nlet a = Int(readLine() ?? "0") ?? 0\nlet b = Int(readLine() ?? "0") ?? 0\nlet c = Int(readLine() ?? "0") ?? 0\nprint("Largest:", max(a, b, c))',
+    Kotlin: 'fun main() { println("Hello, World!"); val a = readln().toInt(); val b = readln().toInt(); val c = readln().toInt(); println("Largest: ${maxOf(a, b, c)}") }',
+    TypeScript: 'const decoder = new TextDecoder();\nlet pendingInput = "";\nasync function readNumber(): Promise<number> {\n  while (!pendingInput.includes("\\n")) {\n    const buffer = new Uint8Array(1024);\n    const count = await Deno.stdin.read(buffer);\n    if (count === null) throw new Error("End of input");\n    pendingInput += decoder.decode(buffer.subarray(0, count), { stream: true });\n  }\n  const end = pendingInput.indexOf("\\n");\n  const line = pendingInput.slice(0, end);\n  pendingInput = pendingInput.slice(end + 1);\n  return Number(line.trim());\n}\nconsole.log("Hello, World!");\nconst first = await readNumber();\nconst second = await readNumber();\nconst third = await readNumber();\nconsole.log("Largest:", Math.max(first, second, third));',
+    Go: 'package main\nimport "fmt"\nfunc main() { var a, b, c int; fmt.Println("Hello, World!"); if _, err := fmt.Scan(&a, &b, &c); err != nil { panic(err) }; if b > a { a = b }; if c > a { a = c }; fmt.Println("Largest:", a) }',
+    Rust: 'use std::io::{self, BufRead};\nfn main() { println!("Hello, World!"); let stdin = io::stdin(); let values: Vec<i32> = stdin.lock().lines().take(3).map(|line| line.unwrap().trim().parse().unwrap()).collect(); println!("Largest: {}", values.iter().max().unwrap()); }',
+    Scala: 'object Main { def main(args: Array[String]): Unit = { println("Hello, World!"); val values = (1 to 3).map(_ => scala.io.StdIn.readInt()); println(s"Largest: ${values.max}") } }',
+    Dart: 'import "dart:io";\nvoid main() { print("Hello, World!"); final values = List.generate(3, (_) => int.parse(stdin.readLineSync()!)); print("Largest: ${values.reduce((a, b) => a > b ? a : b)}"); }',
+    R: 'cat("Hello, World!\\n"); values <- as.integer(readLines("stdin", n = 3)); cat("Largest:", max(values), "\\n")',
+    Ruby: 'puts "Hello, World!"\nvalues = 3.times.map { Integer(gets) }\nputs "Largest: #{values.max}"',
   };
+  for (const languageName of Object.keys(starters)) {
+    const starterCard = document.querySelector(`.language-card[data-language="${languageName}"]`);
+    if (starterCard) starterCard.dataset.code = starters[languageName];
+  }
   const monacoLanguageIds = {
     Python: "python", JavaScript: "javascript", SQL: "sql", HTML: "html", Java: "java", C: "c", "C++": "cpp",
     "C#": "csharp", PHP: "php", Swift: "swift", Kotlin: "kotlin", TypeScript: "typescript", Go: "go", Rust: "rust",
@@ -225,7 +285,13 @@
     hasOutputContent = hasOutputContent || value.length > 0;
   }
 
+  function revokePreviewScripts() {
+    for (const url of previewScriptUrls) URL.revokeObjectURL(url);
+    previewScriptUrls = [];
+  }
+
   function showTerminalOutput() {
+    revokePreviewScripts();
     previewHost.replaceChildren();
     previewHost.hidden = true;
     terminalHost.hidden = false;
@@ -242,12 +308,54 @@
     previewHost.replaceChildren(frame);
   }
 
+  function buildHtmlPreview(code) {
+    const previewDocument = new DOMParser().parseFromString(code, "text/html");
+    for (const originalScript of previewDocument.querySelectorAll("script")) {
+      const scriptType = (originalScript.getAttribute("type") || "text/javascript").toLowerCase();
+      if (originalScript.hasAttribute("src")) {
+        originalScript.remove();
+        continue;
+      }
+      if (!["text/javascript", "application/javascript", "module"].includes(scriptType)) continue;
+      const scriptUrl = URL.createObjectURL(new Blob([originalScript.textContent || ""], { type: "text/javascript" }));
+      previewScriptUrls.push(scriptUrl);
+      const isolatedScript = previewDocument.createElement("script");
+      isolatedScript.src = scriptUrl;
+      if (scriptType === "module") isolatedScript.type = "module";
+      originalScript.replaceWith(isolatedScript);
+    }
+    const policy = previewDocument.createElement("meta");
+    policy.httpEquiv = "Content-Security-Policy";
+    policy.content = "default-src 'none'; script-src blob:; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; connect-src 'none'; form-action 'none'; base-uri 'none'; object-src 'none'";
+    previewDocument.head.prepend(policy);
+    const frame = document.createElement("iframe");
+    frame.sandbox = "allow-scripts";
+    frame.className = "html-preview";
+    frame.title = "HTML snippet preview";
+    frame.srcdoc = `<!doctype html>${previewDocument.documentElement.outerHTML}`;
+    return frame;
+  }
+
   function createStdinBuffer() {
     if (!window.crossOriginIsolated || typeof SharedArrayBuffer === "undefined") return null;
     return new SharedArrayBuffer(STDIN_HEADER_BYTES + MAX_STDIN_BYTES);
   }
 
   function deliverTerminalInput(runState, line, eof = false) {
+    if (runState.websocket) {
+      const bytes = new TextEncoder().encode(line);
+      const inputCost = bytes.byteLength + (eof ? 0 : 1);
+      if (bytes.byteLength > MAX_TERMINAL_LINE_BYTES || runState.inputBytes + inputCost > 32_000) {
+        writeTerminalOutput("\r\n[Input exceeds the 32 KB per-run limit.]\r\n");
+        if (runState.inputBytes + inputCost > 32_000) cancelCurrentRun("Terminal input exceeded the 32 KB per-run limit.", "INPUT LIMIT");
+        return false;
+      }
+      if (runState.websocket.readyState !== WebSocket.OPEN) return false;
+      runState.websocket.send(JSON.stringify(eof ? { kind: "eof" } : { kind: "stdin", text: line }));
+      runState.inputBytes += inputCost;
+      if (runState.waitingForInput) resumeRunWatchdog(runState);
+      return true;
+    }
     const buffer = runState.stdinBuffer;
     if (!buffer) {
       writeTerminalOutput("\r\nInteractive input requires a cross-origin-isolated browser page.\r\n");
@@ -285,7 +393,7 @@
       if (currentRun) cancelCurrentRun("Run stopped from the terminal.", "CANCELLED");
       return;
     }
-    if (!waitingForInput || !currentRun) return;
+    if (!currentRun || (!waitingForInput && !currentRun.acceptingInput)) return;
     for (const character of data) {
       if (character === "\r" || character === "\n") {
         const line = typedInput;
@@ -628,12 +736,69 @@
           stdinBuffer: runState.stdinBuffer,
           pyodideBaseUrl: PYODIDE_BASE_URL,
           sqljsBaseUrl: SQLJS_BASE_URL,
-          typescriptBaseUrl: TYPESCRIPT_BASE_URL,
         });
         status.textContent = runnerLanguage === "python" ? "LOADING PYTHON" : "RUNNING";
       } catch (error) {
         finish(error instanceof Error ? error : new Error("The isolated code worker could not start."));
       }
+    });
+  }
+
+  function runInDocker(code, signal, runState) {
+    return new Promise((resolve, reject) => {
+      const endpoint = new URL("/api/local/code-lab/run", window.location.href);
+      endpoint.protocol = endpoint.protocol === "https:" ? "wss:" : "ws:";
+      const socket = new WebSocket(endpoint);
+      runState.websocket = socket;
+      let finished = false;
+      const finish = (error, result = {}) => {
+        if (finished) return;
+        finished = true;
+        signal.removeEventListener("abort", onAbort);
+        window.clearTimeout(connectTimeout);
+        runState.websocket = null;
+        runState.acceptingInput = false;
+        if (socket.readyState === WebSocket.OPEN) socket.close();
+        else if (socket.readyState === WebSocket.CONNECTING) socket.addEventListener("open", () => socket.close(), { once: true });
+        if (error) reject(error);
+        else resolve(result);
+      };
+      const onAbort = () => {
+        if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ kind: "cancel" }));
+        finish(signal.reason instanceof Error ? signal.reason : new Error("Run cancelled."));
+      };
+      const connectTimeout = window.setTimeout(() => finish(new Error("Docker execution service did not connect.")), 10_000);
+      signal.addEventListener("abort", onAbort, { once: true });
+      socket.addEventListener("open", () => {
+        if (finished) return;
+        runState.acceptingInput = true;
+        terminal?.focus();
+        socket.send(JSON.stringify({ kind: "run", language, code }));
+      }, { once: true });
+      socket.addEventListener("message", ({ data }) => {
+        let message;
+        try { message = JSON.parse(data); } catch { finish(new Error("Docker execution service sent an invalid response.")); return; }
+        if (message.kind === "started") {
+          status.textContent = "RUNNING IN DOCKER";
+        } else if (message.kind === "output") {
+          if (appendOutput(message.text ?? "", runState.id)) {
+            appendTruncationNotice();
+            socket.send(JSON.stringify({ kind: "cancel" }));
+            finish(null, { truncated: true });
+          }
+        } else if (message.kind === "output-limit") {
+          appendTruncationNotice();
+          finish(null, { truncated: true });
+        } else if (message.kind === "error") {
+          finish(new Error(String(message.text || "Docker execution failed.")));
+        } else if (message.kind === "complete") {
+          finish(null, { error: message.exitCode !== 0 });
+        }
+      });
+      socket.addEventListener("error", () => finish(new Error("Docker execution WebSocket failed.")), { once: true });
+      socket.addEventListener("close", (event) => {
+        if (!finished) finish(new Error(event.reason || `Docker execution closed (${event.code}).`));
+      }, { once: true });
     });
   }
 
@@ -655,7 +820,12 @@
       status.textContent = "ERROR";
       return;
     }
-    if (language === "JavaScript" || language === "Python" || language === "TypeScript") {
+    if (containerLanguages.has(language) && new TextEncoder().encode(code).byteLength > 100_000) {
+      writeTerminalOutput("Execution error: Docker source is limited to 100 KB.\r\n");
+      status.textContent = "ERROR";
+      return;
+    }
+    if (["JavaScript", "Python", "SQL", ...containerLanguages].includes(language)) {
       if (!terminal && !terminalLoadFailed) status.textContent = "LOADING TERMINAL";
     }
 
@@ -679,16 +849,19 @@
 
     try {
       let result = { text: "", error: false, truncated: false };
-      if (language === "JavaScript" || language === "Python" || language === "SQL" || language === "TypeScript") {
+      if (language === "JavaScript" || language === "Python" || language === "SQL") {
         if (language === "Python") status.textContent = "LOADING PYTHON";
         result = await runInSandbox(code, language.toLowerCase(), controller.signal, runState);
+      } else if (containerLanguages.has(language)) {
+        if (!verifiedContainerLanguages.has(language)) {
+          result.unavailable = true;
+          result.text = `${language} is disabled until its pinned Docker image passes the real Hello World and input smoke tests.`;
+        } else {
+          runState.acceptingInput = true;
+          result = await runInDocker(code, controller.signal, runState);
+        }
       } else if (language === "HTML") {
-        const frame = document.createElement("iframe");
-        frame.sandbox = "";
-        frame.className = "html-preview";
-        frame.title = "HTML snippet preview";
-        frame.srcdoc = code;
-        showPreview(frame);
+        showPreview(buildHtmlPreview(code));
         result.visual = true;
       } else {
         result.text = `${language} execution is unavailable; this local-only Code Lab has no runtime for that language.`;
@@ -792,7 +965,7 @@
     updateMonacoLanguage();
     showTerminalOutput();
     writeTerminalOutput(`Ready to run your ${language} program.\r\n`);
-    status.textContent = localLanguages.has(language) ? "READY" : "UNAVAILABLE";
+    status.textContent = localLanguages.has(language) || verifiedContainerLanguages.has(language) ? "READY" : "UNAVAILABLE";
   }));
 
   editorTab.addEventListener("click", () => switchCodeLabTab("editor"));

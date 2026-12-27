@@ -4,6 +4,7 @@ import { describe, expect, it } from "vitest";
 const root = new URL("../../", import.meta.url);
 const readProjectFile = (name: string) => readFileSync(new URL(name, root), "utf8");
 const publicScript = readProjectFile("script.js");
+const publicStyles = readProjectFile("styles.css");
 const teamPage = readProjectFile("team.html");
 const homePage = readProjectFile("index.html");
 const communityPage = readProjectFile("community.html");
@@ -19,6 +20,30 @@ describe("public navigation and team content", () => {
     expect(publicScript).toContain("joinCta.textContent='Join Club'");
     expect(nextHeader).toContain('["About Us", "/index.html#about"]');
     expect(nextHeader).toContain('["Our Team", "/team.html"]');
+  });
+
+  it("keeps navigation links neutral until hover, keyboard focus, or press", () => {
+    expect(publicStyles).toMatch(/\.nav-links a\s*\{[^}]*color:\s*var\(--text\);/);
+    expect(publicStyles).toContain(".nav-links a.active { color: var(--text); }");
+    expect(publicStyles).toContain(".nav-links a:focus-visible,\n.nav-links a:active {");
+    expect(publicStyles).toContain("@media (hover: hover) and (pointer: fine) {\n  .nav-links a:hover {");
+    expect(publicStyles).not.toContain(".nav-links a.active::after");
+    expect(publicStyles).toContain('.nav-links[data-pill-accent="true"]::before');
+    expect(publicStyles).toContain('[data-theme="light"] .nav-links a { --nav-color: var(--nav-color-light); }');
+    for (const [key, dark, light] of [
+      ["home", "#00ff66", "#007a31"],
+      ["about", "#00e5ff", "#006c7a"],
+      ["events", "#ffb000", "#8a5600"],
+      ["projects", "#ff2bd6", "#a1007f"],
+      ["code-lab", "#b6ff00", "#547500"],
+      ["team", "#9d6bff", "#5930a8"],
+      ["results", "#ff3b5c", "#ba1237"],
+    ]) {
+      expect(publicStyles).toContain(`.nav-links a[data-nav-theme="${key}"] { --nav-color-dark: ${dark}; --nav-color-light: ${light}; }`);
+    }
+    expect(publicScript).toContain("getComputedStyle(link).color");
+    expect(publicScript).toContain("closest('.nav-links a:focus-visible')");
+    expect(publicScript).toContain("event.pointerType!=='touch'");
   });
 
   it("keeps the public roster read-only and gives each team photo a meaningful alt", () => {

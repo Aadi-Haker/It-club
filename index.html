@@ -14,7 +14,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="styles.css" />
+  <link rel="stylesheet" href="styles.css?v=20261227-brand-restore" />
   <script>
     (function () {
       const saved = localStorage.getItem('it-club-theme');
@@ -293,11 +293,30 @@
   </div>
 
 
-  <div class="modal-backdrop terminal-backdrop" id="terminalModal" aria-hidden="true"><section class="terminal-stage" role="dialog" aria-modal="true" aria-label="IT Club in-page GHOST Terminal browser app"><header class="terminal-stage-header"><div><span class="terminal-lights">● ● ●</span><strong>GHOST TERMINAL // LOCAL BROWSER APP</strong><span class="terminal-live">● CLIENT-SIDE APP</span><span class="terminal-live terminal-runtime-status" id="terminalRuntimeStatus" aria-live="polite">● LOCAL BROWSER APP · IDLE</span></div><button class="modal-close" data-close-terminal aria-label="Close terminal">×</button></header><div class="hacker-screen"><p>This is a browser-native port inspired by <code>ghost_terminal_v2.py</code>. It runs local UI logic and built-in commands in this page; the Tkinter Python file, shell commands, and host actions are not executed.</p></div></section></div>
   <div class="modal-backdrop" id="memberModal" aria-hidden="true"><div class="modal member-modal"><button class="modal-close member-close" data-close-member aria-label="Close">×</button><div id="memberModalContent"></div></div></div>
 
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
-  <script src="script.js"></script>
-  <script src="ghost-terminal.js"></script>
+  <div class="ghost-terminal" id="ghostTerminal" role="dialog" aria-modal="true" aria-label="GHOST TERMINAL v4.2" aria-hidden="true" hidden>
+    <div class="gt-shell">
+      <header class="gt-header">
+        <h1>▓▒░  GHOST TERMINAL v4.2  ░▒▓</h1>
+        <button class="gt-close" type="button" data-gt-close aria-label="Close GHOST TERMINAL">×</button>
+      </header>
+      <div class="gt-body">
+        <pre class="gt-console" aria-label="Simulated terminal output" aria-live="off" tabindex="-1"><span class="gt-console-text"></span></pre>
+        <canvas class="gt-matrix" aria-label="Animated Matrix panel"></canvas>
+        <canvas class="gt-radar" aria-label="Animated target tracker panel"></canvas>
+      </div>
+      <footer class="gt-footer">
+        <div class="gt-status" aria-live="off"></div>
+        <canvas class="gt-progress" aria-label="Simulated progress"></canvas>
+        <p>0-9 pop-up | ESC close pop-up / quit | F11 full screen | M mute | SPACE restart</p>
+      </footer>
+    </div>
+    <div class="gt-popup" hidden></div>
+    <div class="gt-screen" hidden aria-modal="true" role="dialog"></div>
+  </div>
+  <script src="script.js?v=20261227-theme-fix"></script>
+  <script src="ghost-terminal.js?v=browser-simulation-v1"></script>
 </body>
 </html>

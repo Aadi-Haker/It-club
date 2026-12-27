@@ -55,6 +55,23 @@ def test_api_root_serves_the_canonical_homepage():
     assert response.headers['content-type'].startswith('text/html')
     assert response.content==(PROJECT_ROOT/'index.html').read_bytes()
 
+def test_homepage_loads_safe_browser_terminal_simulation():
+    response=client.get('/')
+
+    assert response.status_code==200
+    assert b'class="dev-badge mono terminal-trigger" type="button">' in response.content
+    assert b'id="ghostTerminal"' in response.content
+    assert b'src="ghost-terminal.js' in response.content
+
+    terminal_script=client.get('/ghost-terminal.js')
+    assert terminal_script.status_code==200
+    assert b'AudioContext' in terminal_script.content
+    assert b'speechSynthesis' in terminal_script.content
+    assert b'fetch(' not in terminal_script.content
+    assert b'XMLHttpRequest' not in terminal_script.content
+    assert b'eval(' not in terminal_script.content
+    assert b'WebSocket' not in terminal_script.content
+
 def test_public_site_routes_preserve_api_docs_and_hide_private_paths():
     events=client.get('/events.html')
     assert events.status_code==200 and b'<title>Events' in events.content
@@ -77,6 +94,18 @@ def test_public_site_routes_preserve_api_docs_and_hide_private_paths():
     assert client.get('/api/unknown').status_code==404
     assert client.get('/backend/app/main.py').status_code==404
 
+def test_admin_control_center_is_one_shell_with_public_content_module():
+    admin=client.get('/admin/')
+    assert admin.status_code==200
+    assert b'Super Admin Control Center' in admin.content and b'Admin Console' in admin.content
+    assert b'id="nav"' in admin.content and b'id="content"' in admin.content
+    assert b'src="app.js?v=control-center-v1"' in admin.content
+    assert b'src="users.js?v=control-center-v1"' in admin.content
+    assert b'src="activity.js?v=control-center-v1"' in admin.content
+    assert b'src="recycle.js?v=control-center-v1"' in admin.content
+    assert b'admin.js?v=' not in admin.content and b'access.html' not in admin.content
+    assert client.get('/site-content.js').status_code==200
+
 def test_health():
     r=client.get('/api/health'); assert r.status_code==200 and r.json()['status']=='ok'
     assert client.get('/api/health/live').json()=={'status':'ok','service':'it-club-api'}
@@ -91,42 +120,6 @@ def test_release_smoke_validator_accepts_only_safe_public_projections():
         validate_payload('/api/public/events',[{'id':'public-id','email':'private@example.com'}])
     with pytest.raises(RuntimeError):
         validate_payload('/api/public/site-settings',{'private_key':'value'})
-
-def test_native_ghost_terminal_launcher_is_disabled_in_test_environment():
-    assert client.post('/api/local/ghost-terminal').status_code==404
-    response=client.post('/api/local/ghost-terminal',json={'session_id':'test-session'})
-    assert response.status_code==404
-    assert response.json()=={'detail':'Local desktop launcher is disabled.'}
-    assert client.get('/api/local/ghost-terminal/csrf').status_code==404
-    assert client.post('/api/local/ghost-terminal/stop').status_code==404
-    stop=client.post('/api/local/ghost-terminal/stop',json={'session_id':'test-session'})
-    assert stop.status_code==404
-
-def test_local_ghost_terminal_csrf_bootstrap_supports_owned_start_and_stop(monkeypatch):
-    from app import main
-    origin='http://127.0.0.1:8080'
-    monkeypatch.setattr(main,'APP_ENV','development')
-    monkeypatch.setattr(main,'cors_origins',[origin])
-    monkeypatch.setattr(main,'COOKIE_SECURE',False)
-    monkeypatch.setattr(main,'launch_local_ghost_terminal',lambda request,app_env,origins,session_id:{'status':'started','session_id':session_id})
-    monkeypatch.setattr(main,'stop_local_ghost_terminal',lambda request,app_env,origins,session_id:{'status':'stopped','session_id':session_id})
-
-    with TestClient(app,client=('127.0.0.1',12345)) as development_client:
-        first=development_client.get('/api/local/ghost-terminal/csrf',headers={'origin':origin})
-        second=development_client.get('/api/local/ghost-terminal/csrf',headers={'origin':origin})
-        token=first.json()['csrf_token']
-        assert first.status_code==200
-        assert first.headers['cache-control']=='no-store'
-        assert second.json()['csrf_token']==token
-
-        headers={'origin':origin,'X-CSRF-Token':token}
-        start=development_client.post('/api/local/ghost-terminal',json={'session_id':'browser-a'},headers=headers)
-        bad_start=development_client.post('/api/local/ghost-terminal',json={'session_id':'browser-b'},headers={'origin':origin,'X-CSRF-Token':'wrong-token'})
-        stop=development_client.post('/api/local/ghost-terminal/stop',json={'session_id':'browser-a'},headers=headers)
-
-    assert start.status_code==200 and start.json()['status']=='started'
-    assert bad_start.status_code==403
-    assert stop.status_code==200 and stop.json()['status']=='stopped'
 
 def test_ghost_terminal_websocket_streams_bounded_fictional_demo_events(monkeypatch):
     from app import ghost_terminal_session
@@ -1798,12 +1791,18 @@ def test_admin_mfa_reset_rotates_seed_and_revokes_sessions(monkeypatch):
 
 def test_account_deletion_revokes_and_detaches_existing_sessions(monkeypatch):
     from app import main as security
+    from app.main import MemberDraft
     monkeypatch.setattr(security,'rate_limiter',RateLimiter())
     with TestClient(app) as super_client:
         assert login_with(super_client,'admin','test-password-that-is-long-enough').status_code==200
         created=create_account(super_client,'delete-account-admin','admin','Delete-account-admin-passphrase-12!')
         assert created.status_code==201
         account_id=created.json()['id']
+        with SessionLocal() as session:
+            draft=MemberDraft(owner_id=account_id,title='Preserved account draft',payload={'summary':'Keep me'})
+            session.add(draft)
+            session.commit()
+            draft_id=draft.id
         with TestClient(app) as account_client:
             assert login_with(account_client,'delete-account-admin','Delete-account-admin-passphrase-12!').status_code==200
             token=account_client.cookies.get('itclub_admin')
@@ -1814,6 +1813,228 @@ def test_account_deletion_revokes_and_detaches_existing_sessions(monkeypatch):
             digest=security.hashlib.sha256(token.encode()).hexdigest()
             stored_session=session.scalar(select(AdminSession).where(AdminSession.token_hash==digest))
             assert stored_session is not None and stored_session.revoked is True and stored_session.account_id is None
+            deleted_account=session.get(security.RbacAccount,account_id)
+            preserved_draft=session.get(MemberDraft,draft_id)
+            assert deleted_account is not None and deleted_account.deleted_at is not None and deleted_account.active is False
+            assert preserved_draft is not None and preserved_draft.deleted_at is not None
+            assert preserved_draft.payload=={'summary':'Keep me'}
+        with TestClient(app) as deleted_account_client:
+            assert login_with(deleted_account_client,'delete-account-admin','Delete-account-admin-passphrase-12!').status_code==401
+        recycled=super_client.get('/api/super-admin/recycle-bin')
+        assert recycled.status_code==200
+        account_item=next(item for item in recycled.json() if item['type']=='account' and item['reference']==str(account_id))
+        draft_item=next(item for item in recycled.json() if item['type']=='draft' and item['reference']==str(draft_id))
+        restored=super_client.post(f"/api/super-admin/recycle-bin/{account_item['id']}/restore",headers=csrf_headers(super_client))
+        assert restored.status_code==200
+        with SessionLocal() as session:
+            assert session.get(security.RbacAccount,account_id).deleted_at is None
+            assert session.get(MemberDraft,draft_id).deleted_at is None
+        remaining_items=super_client.get('/api/super-admin/recycle-bin').json()
+        assert all(item['reference'] not in {str(account_id),str(draft_id)} for item in remaining_items)
+        assert draft_item['type']=='draft'
+        with TestClient(app) as restored_account_client:
+            assert login_with(restored_account_client,'delete-account-admin','Delete-account-admin-passphrase-12!').status_code==200
+
+def test_blocking_account_revokes_sessions_and_bulk_account_search(monkeypatch):
+    monkeypatch.setattr('app.main.rate_limiter',RateLimiter())
+    with TestClient(app) as super_client:
+        assert login_with(super_client,'admin','test-password-that-is-long-enough').status_code==200
+        created=create_account(super_client,'bulk-member-one','member','Bulk-member-one-passphrase-12!')
+        assert created.status_code==201
+        account_id=created.json()['id']
+        with TestClient(app) as member_client:
+            assert login_with(member_client,'bulk-member-one','Bulk-member-one-passphrase-12!').status_code==200
+            blocked=super_client.patch(f'/api/super-admin/accounts/{account_id}',json={'active':False},headers=csrf_headers(super_client))
+            assert blocked.status_code==200 and blocked.json()['active'] is False
+            assert member_client.get('/api/auth/me').status_code==401
+            assert login_with(member_client,'bulk-member-one','Bulk-member-one-passphrase-12!').status_code==401
+        filtered=super_client.get('/api/super-admin/accounts',params={'search':'bulk-member','role':'member','active':'false'})
+        assert filtered.status_code==200 and [row['id'] for row in filtered.json()]==[account_id]
+        bulk=super_client.post('/api/super-admin/accounts/bulk',json={'account_ids':[account_id],'action':'unblock'},headers=csrf_headers(super_client))
+        assert bulk.status_code==200 and bulk.json()['updated']==1
+        assert super_client.get('/api/super-admin/accounts',params={'search':'bulk-member','active':'true'}).json()[0]['active'] is True
+
+def test_soft_deleted_record_is_hidden_and_restorable(monkeypatch):
+    monkeypatch.setattr('app.main.rate_limiter',RateLimiter())
+    with TestClient(app) as super_client:
+        assert login_with(super_client,'admin','test-password-that-is-long-enough').status_code==200
+        created=super_client.post('/api/admin/records/event',json={'title':'Recoverable event','data':{}},headers=csrf_headers(super_client))
+        assert created.status_code==200
+        record=created.json()
+        removed=super_client.delete(f"/api/admin/records/{record['id']}",headers=csrf_headers(super_client))
+        assert removed.status_code==200 and removed.json()['recoverable'] is True
+        records=super_client.get('/api/admin/records/event').json()
+        assert all(item['id']!=record['id'] for item in records['items'])
+        assert all(item['id']!=record['reference'] for item in super_client.get('/api/public/events').json())
+        item=next(item for item in super_client.get('/api/super-admin/recycle-bin').json() if item['type']=='record' and item['reference']==str(record['id']))
+        restored=super_client.post(f"/api/super-admin/recycle-bin/{item['id']}/restore",headers=csrf_headers(super_client))
+        assert restored.status_code==200
+        assert any(row['id']==record['id'] for row in super_client.get('/api/admin/records/event').json()['items'])
+
+def test_recycle_bin_empty_requires_super_admin_and_typed_confirmation(monkeypatch):
+    monkeypatch.setattr('app.main.rate_limiter',RateLimiter())
+    with TestClient(app) as super_client:
+        assert login_with(super_client,'admin','test-password-that-is-long-enough').status_code==200
+        created=super_client.post('/api/admin/records/project',json={'title':'Purge candidate','data':{}},headers=csrf_headers(super_client))
+        assert created.status_code==200
+        record_id=created.json()['id']
+        assert super_client.delete(f'/api/admin/records/{record_id}',headers=csrf_headers(super_client)).status_code==200
+        with TestClient(app) as admin_client:
+            account=create_account(super_client,'restricted-admin','admin','Restricted-admin-passphrase-12!')
+            assert account.status_code==201
+            assert login_with(admin_client,'restricted-admin','Restricted-admin-passphrase-12!').status_code==200
+            assert admin_client.get('/api/super-admin/recycle-bin').status_code==403
+            assert admin_client.post('/api/super-admin/recycle-bin/empty',json={'confirmation':'EMPTY RECYCLE BIN'},headers=csrf_headers(admin_client)).status_code==403
+        denied=super_client.post('/api/super-admin/recycle-bin/empty',json={'confirmation':'wrong'},headers=csrf_headers(super_client))
+        assert denied.status_code==422
+        with SessionLocal() as session:
+            assert session.get(Record,record_id) is not None
+        emptied=super_client.post('/api/super-admin/recycle-bin/empty',json={'confirmation':'EMPTY RECYCLE BIN'},headers=csrf_headers(super_client))
+        assert emptied.status_code==200 and emptied.json()['emptied']>=1
+        with SessionLocal() as session:
+            assert session.get(Record,record_id) is None
+            from app.main import Audit
+            assert session.scalar(select(Audit).where(Audit.action=='clear',Audit.resource=='recycle_bin')) is not None
+
+def test_failed_logins_and_public_page_views_are_logged_without_secrets(monkeypatch):
+    from app.main import Audit
+    monkeypatch.setattr('app.main.rate_limiter',RateLimiter())
+    with SessionLocal() as session:
+        previous_id=session.scalar(select(Audit.id).order_by(Audit.id.desc()).limit(1)) or 0
+    with TestClient(app) as anonymous_client:
+        assert anonymous_client.get('/team.html').status_code==200
+        response=login_with(anonymous_client,'audit-private@example.test','Incorrect-audit-password-1!')
+        assert response.status_code==401
+    with SessionLocal() as session:
+        rows=session.scalars(select(Audit).where(Audit.id>previous_id)).all()
+        page_view=next(row for row in rows if row.action=='page_view' and row.page=='/team.html')
+        failed_login=next(row for row in rows if row.action=='failed_login')
+        assert page_view.actor=='anonymous' and page_view.role=='anonymous'
+        assert failed_login.actor=='anonymous' and failed_login.role=='anonymous' and failed_login.page=='/admin'
+        serialized=str([(row.actor,row.action,row.resource_id,row.detail) for row in rows])
+        assert 'audit-private@example.test' not in serialized
+        assert 'Incorrect-audit-password-1!' not in serialized
+
+def test_media_delete_restore_moves_asset_to_private_recycle_storage(tmp_path,monkeypatch):
+    monkeypatch.setenv('MEDIA_DIR',str(tmp_path))
+    image=(PROJECT_ROOT/'assets/logo.png').read_bytes()
+    with TestClient(app) as super_client, TestClient(app) as anonymous_client:
+        assert login_with(super_client,'admin','test-password-that-is-long-enough').status_code==200
+        uploaded=super_client.post('/api/admin/media',files={'file':('club.png',image,'image/png')},headers=csrf_headers(super_client))
+        assert uploaded.status_code==200
+        filename=uploaded.json()['filename'];media_url=f'/api/public/media/{filename}'
+        project=super_client.post('/api/admin/records/project',json={'title':'Image fixture','data':{'summary':'Published','image':media_url}},headers=csrf_headers(super_client))
+        assert project.status_code==200
+        assert anonymous_client.get(media_url).status_code==200
+        removed=super_client.delete(f'/api/admin/media/{filename}',headers=csrf_headers(super_client))
+        assert removed.status_code==200 and removed.json()['recoverable'] is True
+        assert not (tmp_path/filename).exists() and (tmp_path/'.recycle'/filename).is_file()
+        assert anonymous_client.get(media_url).status_code==404
+        item=next(item for item in super_client.get('/api/super-admin/recycle-bin').json() if item['type']=='media' and item['reference']==filename)
+        restored=super_client.post(f"/api/super-admin/recycle-bin/{item['id']}/restore",headers=csrf_headers(super_client))
+        assert restored.status_code==200 and (tmp_path/filename).is_file()
+        assert anonymous_client.get(media_url).status_code==200
+
+def test_audit_clear_selected_and_all_retains_clearer_entry(monkeypatch):
+    from app.main import Audit
+    monkeypatch.setattr('app.main.rate_limiter',RateLimiter())
+    with SessionLocal() as session:
+        for index in range(3):
+            session.add(Audit(actor='anonymous',action='test_event',resource='test',resource_id=f'clear-test-{index}',detail='',role='anonymous',page='/tests/audit-clear'))
+        session.commit()
+    with TestClient(app) as super_client:
+        assert login_with(super_client,'admin','test-password-that-is-long-enough').status_code==200
+        initial_count=len(super_client.get('/api/super-admin/audit').json())
+        rows=super_client.get('/api/super-admin/audit',params={'search':'clear-test'})
+        assert rows.status_code==200 and len(rows.json())==3
+        selected=[row['id'] for row in rows.json()[:2]]
+        cleared=super_client.post('/api/super-admin/audit/clear',json={'ids':selected},headers=csrf_headers(super_client))
+        assert cleared.status_code==200 and cleared.json()['cleared']==2 and cleared.json()['remaining']==initial_count-1
+        remaining=super_client.get('/api/super-admin/audit',params={'search':'clear-test'})
+        assert len(remaining.json())==1
+        exported=super_client.get('/api/super-admin/audit/export')
+        assert exported.status_code==200 and exported.headers['content-type'].startswith('text/csv')
+        all_cleared=super_client.post('/api/super-admin/audit/clear',json={},headers=csrf_headers(super_client))
+        assert all_cleared.status_code==200 and all_cleared.json()=={'cleared':all_cleared.json()['cleared'],'remaining':1}
+        rows=super_client.get('/api/super-admin/audit').json()
+        assert len(rows)==1 and rows[0]['action']=='clear' and rows[0]['actor']=='super_admin' and rows[0]['page']=='/admin/activity-log'
+
+def test_site_content_is_validated_published_and_versioned(monkeypatch):
+    import copy
+    from app.main import ContentVersion, SITE_CONTENT_DEFAULTS
+    monkeypatch.setattr('app.main.rate_limiter',RateLimiter())
+    with TestClient(app) as super_client:
+        assert login_with(super_client,'admin','test-password-that-is-long-enough').status_code==200
+        initial=super_client.get('/api/public/site-content')
+        assert initial.status_code==200 and initial.json()['pages']['team']['members'][0]['name']=='Deepshan Bhatta'
+        content=copy.deepcopy(SITE_CONTENT_DEFAULTS)
+        content['pages']['home']['hero_title']='<script>not executable</script> — editable text'
+        content['announcements']=[{'title':'Club update','message':'A public update.','href':'events.html','visible':True}]
+        published=super_client.put('/api/super-admin/site-content',json={'content':content},headers=csrf_headers(super_client))
+        assert published.status_code==200 and published.json()['version']==1
+        assert super_client.get('/api/public/site-content').json()['pages']['home']['hero_title']==content['pages']['home']['hero_title']
+        assert super_client.get('/api/public/site-content').json()['announcements'][0]['title']=='Club update'
+        bad_content=copy.deepcopy(content);bad_content['navigation'][0]['href']='javascript:alert(1)'
+        assert super_client.put('/api/super-admin/site-content',json={'content':bad_content},headers=csrf_headers(super_client)).status_code==422
+        assert super_client.get('/api/public/site-content').json()['pages']['home']['hero_title']==content['pages']['home']['hero_title']
+        newer=copy.deepcopy(content);newer['pages']['home']['hero_title']='Updated hero title'
+        second=super_client.put('/api/super-admin/site-content',json={'content':newer},headers=csrf_headers(super_client))
+        assert second.status_code==200 and second.json()['version']==2
+        versions=super_client.get('/api/super-admin/content/site-settings/1/versions')
+        assert versions.status_code==200 and [version['version'] for version in versions.json()]==[2,1]
+        restored=super_client.post('/api/super-admin/content/site-settings/1/versions/1/restore',headers=csrf_headers(super_client))
+        assert restored.status_code==200
+        assert super_client.get('/api/public/site-content').json()['pages']['home']['hero_title']==content['pages']['home']['hero_title']
+        with SessionLocal() as session:
+            assert session.scalar(select(ContentVersion.version).where(ContentVersion.item_type=='site-settings',ContentVersion.item_id=='1').order_by(ContentVersion.version.desc()).limit(1))==3
+
+def test_site_content_removals_are_soft_deleted_and_restorable(monkeypatch):
+    import copy
+    from app.main import SITE_CONTENT_DEFAULTS
+    monkeypatch.setattr('app.main.rate_limiter',RateLimiter())
+    with TestClient(app) as super_client:
+        assert login_with(super_client,'admin','test-password-that-is-long-enough').status_code==200
+        original=copy.deepcopy(SITE_CONTENT_DEFAULTS)
+        original['announcements']=[
+            {'title':'First announcement','message':'First copy','href':'events.html','visible':True},
+            {'title':'Second announcement','message':'Second copy','href':'projects.html','visible':True},
+        ]
+        assert super_client.put('/api/super-admin/site-content',json={'content':original},headers=csrf_headers(super_client)).status_code==200
+        edited=copy.deepcopy(original)
+        edited['announcements'].pop(0)
+        edited['pages']['home']['hero_title']=''
+        assert super_client.put('/api/super-admin/site-content',json={'content':edited},headers=csrf_headers(super_client)).status_code==200
+        items=super_client.get('/api/super-admin/recycle-bin').json()
+        announcement=next(item for item in items if item['type']=='site-content' and item['label']=='First announcement')
+        hero=next(item for item in items if item['type']=='site-content-field' and item['label']=='hero_title')
+        restored_item=super_client.post(f"/api/super-admin/recycle-bin/{announcement['id']}/restore",headers=csrf_headers(super_client))
+        assert restored_item.status_code==200
+        restored_field=super_client.post(f"/api/super-admin/recycle-bin/{hero['id']}/restore",headers=csrf_headers(super_client))
+        assert restored_field.status_code==200
+        public=super_client.get('/api/public/site-content').json()
+        assert [item['title'] for item in public['announcements']]==['First announcement','Second announcement']
+        assert public['pages']['home']['hero_title']==SITE_CONTENT_DEFAULTS['pages']['home']['hero_title']
+
+def test_record_content_versions_are_restorable_and_super_admin_only(monkeypatch):
+    monkeypatch.setattr('app.main.rate_limiter',RateLimiter())
+    with TestClient(app) as super_client:
+        assert login_with(super_client,'admin','test-password-that-is-long-enough').status_code==200
+        created=super_client.post('/api/admin/records/project',json={'title':'Version one','data':{'summary':'First'}},headers=csrf_headers(super_client))
+        assert created.status_code==200
+        record=created.json()
+        updated=super_client.patch(f"/api/admin/records/{record['id']}",json={'name':'Version two','data':{'summary':'Second'}},headers=csrf_headers(super_client))
+        assert updated.status_code==200
+        versions=super_client.get(f"/api/super-admin/content/record/{record['reference']}/versions")
+        assert versions.status_code==200 and [version['version'] for version in versions.json()]==[2,1]
+        with TestClient(app) as admin_client:
+            account=create_account(super_client,'version-restricted-admin','admin','Version-restricted-admin-passphrase-12!')
+            assert account.status_code==201
+            assert login_with(admin_client,'version-restricted-admin','Version-restricted-admin-passphrase-12!').status_code==200
+            assert admin_client.get(f"/api/super-admin/content/record/{record['reference']}/versions").status_code==403
+        restored=super_client.post(f"/api/super-admin/content/record/{record['reference']}/versions/1/restore",headers=csrf_headers(super_client))
+        assert restored.status_code==200
+        row=next(row for row in super_client.get('/api/admin/records/project').json()['items'] if row['id']==record['id'])
+        assert row['name']=='Version one' and row['data']=={'summary':'First'}
 
 def test_member_access_is_bounded_and_member_drafts_are_owner_scoped(monkeypatch):
     from app.main import RateLimiter
@@ -2022,8 +2243,10 @@ def test_record_status_migration_runs_on_a_fresh_schema():
             inspector=inspect(migration_engine)
             assert {'records','membership_email_guards','site_settings','backup_runs'}<=set(inspector.get_table_names())
             assert 'mfa_nonce' in {column['name'] for column in inspector.get_columns('rbac_accounts')}
+            assert 'content_versions' in inspector.get_table_names()
+            assert 'site_content' in {column['name'] for column in inspector.get_columns('site_settings')}
             with migration_engine.connect() as connection:
-                assert connection.execute(text('SELECT version_num FROM alembic_version')).scalar_one()=='0009_registration_email_guards'
+                assert connection.execute(text('SELECT version_num FROM alembic_version')).scalar_one()=='0011_full_site_content_versions'
         finally:
             if previous_url is None: os.environ.pop('DATABASE_URL',None)
             else: os.environ['DATABASE_URL']=previous_url
@@ -2051,9 +2274,10 @@ def test_email_guard_and_settings_migrations_apply_to_existing_schema():
 
             with migration_engine.connect() as connection:
                 assert connection.execute(text('SELECT email_normalized FROM membership_email_guards')).scalars().all()==['legacy@example.com']
-                assert connection.execute(text('SELECT version_num FROM alembic_version')).scalar_one()=='0009_registration_email_guards'
+                assert connection.execute(text('SELECT version_num FROM alembic_version')).scalar_one()=='0011_full_site_content_versions'
             migrated_tables=set(inspect(migration_engine).get_table_names())
-            assert {'membership_email_guards','site_settings','backup_runs','registration_email_guards'}<=migrated_tables
+            assert {'membership_email_guards','site_settings','backup_runs','registration_email_guards','content_versions'}<=migrated_tables
+            assert 'site_content' in {column['name'] for column in inspect(migration_engine).get_columns('site_settings')}
             assert 'rbac_accounts' not in migrated_tables
         finally:
             if previous_url is None: os.environ.pop('DATABASE_URL',None)

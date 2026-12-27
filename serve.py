@@ -37,11 +37,12 @@ STATIC_ASSET_SUFFIXES = {
     ".xml",
 }
 PUBLIC_SITE_FILES = {
-    "404.html", "500.html", "code-lab-legacy.js", "community.html", "code-runner.html", "code-runner.js", "events.html", "ghost-terminal.js",
-    "footer.css", "footer.js", "index.html", "join.html", "programs.html", "projects.html", "results.html", "script.js",
+    "404.html", "500.html", "code-lab-legacy.js", "community.html", "code-runner.html", "code-runner.js", "events.html",
+    "footer.css", "footer.js", "index.html", "join.html", "programs.html", "projects.html", "results.html", "script.js", "site-content.js",
     "styles.css", "team.html",
 }
 PUBLIC_SITE_FILES.add("code-lab-worker.js")
+PUBLIC_SITE_FILES.add("ghost-terminal.js")
 PUBLIC_SITE_DIRECTORIES = {"admin", "assets"}
 PRIVATE_SITE_ROOTS = {"backend", "docs", "frontend", "node_modules", "platform", ".git"}
 PINNED_SINGLE_ASSET_FILES = {

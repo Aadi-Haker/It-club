@@ -18,7 +18,7 @@ flowchart LR
   API --> SQL[(SQLite local or PostgreSQL)]
   API --> Redis[(Redis rate limit)]
   API --> Media[(Private MEDIA_DIR)]
-  API --> Desktop[Windows Tkinter demo in development only]
+  Visitor -->|local Canvas simulation| Ghost[Browser GHOST Terminal]
 ```
 
 ### Proposed production target
@@ -60,7 +60,6 @@ The target diagram intentionally does not include Express, GraphQL, MongoDB, OAu
 | --- | --- |
 | `GET /` | API discovery; explains the website/API boundary. |
 | `GET /api/health` | Database/cache health check. |
-| `POST /api/local/ghost-terminal` | Development-only, local Windows desktop demo launcher; not a production feature endpoint. |
 | `POST /api/auth/login`, `POST /api/auth/logout`, `GET /api/auth/me` | Configured administrator session; logout requires CSRF and origin checks. |
 | `POST /api/public/memberships` | Public membership form submission. |
 | `POST /api/public/registrations` | Public event registration. |

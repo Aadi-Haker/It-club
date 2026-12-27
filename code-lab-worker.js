@@ -135,57 +135,30 @@ function runJavaScript(data) {
   }
 }
 
-async function runTypeScript(data) {
-  importScripts(new URL("typescript.js", data.typescriptBaseUrl).href);
-  const compiler = self.ts;
-  if (!compiler || typeof compiler.transpileModule !== "function") {
-    throw new Error("The local TypeScript transpiler did not load correctly.");
-  }
-
-  const sourceFile = compiler.createSourceFile("snippet.ts", data.code, compiler.ScriptTarget.Latest, true);
-  if (sourceFile.externalModuleIndicator) {
-    const position = sourceFile.externalModuleIndicator.pos;
-    const line = sourceFile.getLineAndCharacterOfPosition(position).line + 1;
-    send(data.runId, {
-      kind: "error",
-      category: "transpile",
-      line,
-      text: `TypeScript transpilation error on line ${line}: imports and exports are not supported in this single-file runner.`,
-    });
-    return;
-  }
-
-  const result = compiler.transpileModule(data.code, {
-    fileName: "snippet.ts",
-    reportDiagnostics: true,
-    compilerOptions: {
-      module: compiler.ModuleKind.None,
-      target: compiler.ScriptTarget.ES2020,
-    },
-  });
-  const diagnostic = (result.diagnostics || []).find((item) => item.category === compiler.DiagnosticCategory.Error);
-  if (diagnostic) {
-    const line = diagnostic.file && Number.isInteger(diagnostic.start)
-      ? diagnostic.file.getLineAndCharacterOfPosition(diagnostic.start).line + 1
-      : undefined;
-    const message = compiler.flattenDiagnosticMessageText(diagnostic.messageText, "\n");
-    send(data.runId, {
-      kind: "error",
-      category: "transpile",
-      ...(line ? { line } : {}),
-      text: `TypeScript transpilation error${line ? ` on line ${line}` : ""}: ${message}`,
-    });
-    return;
-  }
-
-  await runJavaScript({ ...data, code: result.outputText });
-}
-
 async function runSql(data) {
   const { write, state } = createOutputWriter(data.runId);
+  let terminalReader = null;
+  const readLine = () => {
+    terminalReader ||= createTerminalInput(data.runId, data.stdinBuffer);
+    const buffer = new Uint8Array(16_384);
+    let length = 0;
+    let count;
+    while ((count = terminalReader(buffer)) > 0) {
+      for (let index = 0; index < count; index += 1) {
+        if (buffer[index] === 10) return new TextDecoder().decode(buffer.subarray(0, length));
+        if (length < buffer.length) buffer[length++] = buffer[index];
+      }
+    }
+    if (!length) return null;
+    return new TextDecoder().decode(buffer.subarray(0, length));
+  };
   importScripts(new URL("sql-wasm.js", data.sqljsBaseUrl).href);
   const SQL = await initSqlJs({ locateFile: (file) => new URL(file, data.sqljsBaseUrl).href });
   const database = new SQL.Database();
+  database.create_function("input", (prompt) => {
+    if (prompt) write(`${prompt} `);
+    return readLine();
+  });
   try {
     const results = database.exec(data.code);
     if (!results.length) write("Query executed successfully (no result set).\n");
@@ -208,7 +181,6 @@ self.onmessage = async ({ data }) => {
   try {
     if (data.language === "python") await runPython(data);
     else if (data.language === "javascript") await runJavaScript(data);
-    else if (data.language === "typescript") await runTypeScript(data);
     else if (data.language === "sql") await runSql(data);
     else throw new Error("This local worker does not support the selected language.");
   } catch (error) {

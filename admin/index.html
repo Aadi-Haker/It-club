@@ -3,37 +3,42 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
-  <title>IT Club · Admin Console</title>
+  <title>IT Club · Admin Console · Super Admin Control Center</title>
   <link rel="icon" type="image/png" href="../assets/logo.png">
   <link rel="stylesheet" href="admin.css">
-  <link rel="stylesheet" href="access.css">
   <link rel="stylesheet" href="admin-preview.css">
+  <link rel="stylesheet" href="control-center.css">
 </head>
 <body>
-  <main class="shell">
-    <header>
-      <div><span class="eyebrow">IT CLUB MANAGEMENT</span><h1>Admin Console</h1><p>Manage applications, events, projects, members and club operations.</p></div>
-      <div class="header-actions"><a id="accessLink" class="secondary hidden" href="access.html">Users &amp; roles</a><button id="logout" class="secondary hidden">Sign out</button></div>
+  <main class="console-shell">
+    <header class="console-header">
+      <div class="console-title"><img src="../assets/logo.png" alt=""><div><span class="eyebrow">IT CLUB · SECURE OPERATIONS</span><h1>Super Admin Control Center</h1></div></div>
+      <div class="console-header-actions"><button id="commandButton" class="secondary" type="button" aria-label="Quick search sections">Quick search <kbd>Ctrl K</kbd></button><button id="themeToggle" class="secondary" type="button" aria-label="Toggle light or dark mode">Light / dark</button><button id="logout" class="secondary hidden" type="button">Sign out</button></div>
     </header>
-    <div id="impersonationStatus" class="hidden" role="status"></div>
-    <section id="login" class="panel login">
-      <h2>Administrator sign in</h2>
+    <section id="login" class="panel console-login">
+      <span class="eyebrow">AUTHENTICATED ACCESS</span><h2>Administrator sign in</h2>
       <form id="loginForm">
-        <label>Super Admin ID or Admin ID<input name="username" autocomplete="username" maxlength="80" required></label>
+        <label>Super Admin or Admin ID<input name="username" autocomplete="username" maxlength="80" required></label>
         <label>Password<input name="password" type="password" autocomplete="current-password" maxlength="256" required></label>
         <details><summary>Use an authenticator code</summary><label>Authenticator code<input name="totp_code" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" autocomplete="one-time-code"></label></details>
-        <button>Sign in securely</button><p id="loginError" class="error" role="alert"></p>
+        <button type="submit">Sign in securely</button><p id="loginError" class="error" role="alert"></p>
       </form>
     </section>
-    <section id="app" class="hidden">
-      <nav id="nav" class="nav"></nav>
-      <div class="toolbar"><h2 id="heading">Overview</h2><button id="refresh" class="secondary">Refresh</button></div>
-      <div id="content"></div>
+    <section id="app" class="admin-layout hidden" aria-label="IT Club administration">
+      <nav id="nav" class="admin-sidebar" aria-label="Control center navigation"></nav>
+      <div class="toolbar"><h2 id="heading">Overview</h2><div class="toolbar-actions"><button id="refresh" class="secondary" type="button">Refresh</button></div></div>
+      <main id="content" aria-live="polite" aria-busy="false"></main>
     </section>
-    <footer>Keep administrator credentials private. Use HTTPS and secure cookies in production.</footer>
+    <footer class="console-footer">Keep credentials private. Activity logging records page visits and administrative actions, not passwords, tokens, or full IP addresses.</footer>
   </main>
+  <dialog id="commandDialog" class="command-dialog" aria-labelledby="commandTitle"><form method="dialog"><h2 id="commandTitle">Quick search</h2><input id="commandSearch" class="command-search" type="search" placeholder="Find a section…" autocomplete="off"><div id="commandResults" class="command-results"></div><button class="secondary" type="submit">Close</button></form></dialog>
+  <div id="adminToast" class="admin-toast" role="status" aria-live="polite"></div>
   <script src="admin-preview.js?v=preview-v1"></script>
-  <script src="admin.js?v=rbac-v1"></script>
-  <script src="rbac.js?v=rbac-v1"></script>
+  <script src="api.js?v=control-center-v1"></script>
+  <script src="users.js?v=control-center-v1"></script>
+  <script src="activity.js?v=control-center-v1"></script>
+  <script src="recycle.js?v=control-center-v1"></script>
+  <script src="media.js?v=control-center-v1"></script>
+  <script src="app.js?v=control-center-v1"></script>
 </body>
 </html>

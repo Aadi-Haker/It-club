@@ -10,12 +10,12 @@ The IT Club project is a multi-page public website with a FastAPI backend, a bro
 - **Performance:** Short-lived Redis caching is limited to allowlisted public projections. Admin/private data and submissions are not cached. Images use WebP variants where available with original fallbacks, lazy loading, and reserved geometry. Server-side pagination bounds large record lists.
 - **Security:** Argon2id password verification, production TOTP for privileged users, HttpOnly/SameSite cookies, CSRF and exact-Origin checks, rate limits, server-side RBAC, validated uploads, parameterized ORM access, request limits, security headers/CSP, and restricted static-file paths.
 - **Operations:** Alembic migrations, PostgreSQL, separate cache/rate-limit and Celery broker Redis services, encrypted backup utilities/tasks, health checks, structured privacy-conscious logs, OpenTelemetry export, monitoring dashboards/alerts, CI, and a Compose VM image rollback helper are present. Production still requires provider-specific setup and verification.
-- **Code Lab and terminal demo:** Next.js `/code-lab` runs local Python, JavaScript, and TypeScript; TypeScript is transpiled locally but is not semantically type-checked and does not resolve imported modules. The legacy `/programs.html` page uses Monaco and xterm.js with interactive Python, JavaScript, and TypeScript stdin, in-browser SQLite via `sql.js`, and a sandboxed HTML preview. These five modes run locally; the other 13 requested legacy languages remain unavailable, with no Docker execution service or remote compiler. Source/input stays in the browser. The homepage GHOST Terminal is a browser simulation, not execution of the Tkinter `ghost_terminal_v2.py` program.
+- **Code Lab and GHOST Terminal:** Next.js `/code-lab` runs local Python, JavaScript, and TypeScript; TypeScript is transpiled locally but is not semantically type-checked and does not resolve imported modules. The legacy `/programs.html` page uses Monaco and xterm.js for browser-local Python, JavaScript, SQL, and sandboxed HTML preview; TypeScript and 13 other languages can run only in pinned local Docker images after real smoke tests pass. Code and input for those containers are sent to the same-origin local API, never a remote compiler; the local execution service is disabled in production. The homepage terminal button opens a full-screen visual simulation based on `ghost_terminal_v2.py`; it does not run commands or contact real targets.
 
 ## Repository map
 
 - Root `*.html`, `styles.css`, `script.js`, `footer.js`, `footer.css`, and `assets/` — canonical static public site and shared footer.
-- `admin/` — Admin Console, account access screens, and Member workspace.
+- `admin/` — Admin Console and compatibility redirects into its unified account and Member workspace sections.
 - `backend/app/`, `backend/alembic/`, `backend/scripts/`, `backend/tests/` — FastAPI/SQLAlchemy API, migrations, backup/deployment utilities, and tests.
 - `frontend/` — optional Next.js site and `/code-lab` editor.
 - `platform/` — separate Next.js platform app/Compose configuration; it is not the same deployment surface as the root static site.
@@ -26,8 +26,17 @@ The IT Club project is a multi-page public website with a FastAPI backend, a bro
 
 - Python 3.11 or newer for the API and backend tests.
 - Node.js 20.9 or newer and npm for the optional Next.js frontend or locally hosted Code Lab assets.
-- Docker Desktop only for the Docker Compose setup.
+- Docker Desktop for Docker Compose and, optionally, the legacy Code Lab's additional local runtimes.
 - A modern browser with WebAssembly, Web Workers, and cross-origin isolation support for interactive terminal input. Use the local HTTP URLs below rather than opening HTML files with `file://`.
+
+## Install backend dependencies
+
+From PowerShell at the repository root, create the backend virtual environment and install every pinned package listed in `backend/requirements.txt`:
+
+```powershell
+python -m venv backend\.venv
+.\backend\.venv\Scripts\python.exe -m pip install -r backend\requirements.txt
+```
 
 ## How to run the website locally (Windows / PowerShell)
 
@@ -41,13 +50,13 @@ This command prepares `backend/.venv`, creates and saves a random `APP_SECRET` i
 
 Use the exact URLs printed by startup for the homepage and Admin Console login. You can request a particular port with `.\backend\scripts\start-local.ps1 -Port 18002`; an explicitly requested busy port fails with the owner PID, process name, and a redacted command line. The automatic path never terminates an existing process. Stop a managed API with `.\backend\scripts\stop-local.ps1`; add `-Port <port>` to stop one managed instance. Existing listeners on `18000`, `18001`, and `18002` were not stopped. For static-only inspection, `python serve.py --bind 127.0.0.1 --port 8080` is still available; forms and Admin features require the API. Do not expose `serve.py` as a production server.
 
-The homepage's GHOST Terminal overlay runs a browser-native port with local visuals and an allowlisted set of built-in controls. It does not execute `ghost_terminal_v2.py` (which requires Tkinter), arbitrary Python, shell commands, or host/network actions; see [`docs/GHOST_TERMINAL.md`](docs/GHOST_TERMINAL.md).
+The GHOST Terminal trigger is available to every visitor. Clicking it opens a full-screen browser overlay and requests browser fullscreen; its Canvas visuals, synthesized tones, and optional speech are a local visual simulation with no terminal-side network requests or command execution. See [`docs/GHOST_TERMINAL.md`](docs/GHOST_TERMINAL.md) for controls and browser limitations.
 
 After startup confirms the API is healthy, the launcher opens the public homepage (`index.html`) in your default browser, including when reusing an existing managed API.
 
 ## Optional Next.js frontend and Code Lab
 
-For the Code Lab runtimes, run `npm --prefix frontend ci` once to install the pinned Monaco, xterm.js, Pyodide, TypeScript, and SQLite assets. Open `http://127.0.0.1:<selected-port>/programs.html` using the API port printed by startup, or run `python serve.py --bind 127.0.0.1 --port 18001` from the repository root for the project-aware static server. The legacy page runs Python, JavaScript, TypeScript, in-memory SQLite, and sandboxed HTML locally in the browser; TypeScript is transpiled without semantic type-checking or module imports, and the page has no Docker-backed execution service.
+For the browser-local Code Lab runtimes, run `npm --prefix frontend ci` once to install the pinned Monaco, xterm.js, Pyodide, and SQLite assets (TypeScript remains needed by the optional Next.js Code Lab). Open `http://127.0.0.1:<selected-port>/programs.html` using the API port printed by startup. Python, JavaScript, SQL, and the sandboxed HTML preview run locally in the browser. TypeScript and 13 other languages require Docker Desktop plus the pinned images listed in [`docs/code-lab-docker.md`](docs/code-lab-docker.md); they stay unavailable until their real Hello World and interactive-input smoke tests pass. Source and input for those runs go only to the same-origin local API and isolated containers; no remote compiler is used. Without Docker, the four browser-local modes remain available.
 
 Start the API first using the steps above. In a second PowerShell terminal at the repository root, run:
 
@@ -111,7 +120,8 @@ Migration `0009_registration_email_guards` adds a database uniqueness guard for 
 - `/api/super-admin/*` — account/permission administration, view-as, Super Admin audit, and dashboard-managed footer destinations.
 - `/api/admin/*` — authorized dashboard records, exports, audit, and media.
 - `/api/member/*` — published workspace and owner-scoped drafts.
-- `WS /api/local/ghost-terminal/session` — standalone finite fictional stream; not used by the homepage app and does not execute commands or code.
+- `GET /api/local/code-lab/status`, `WS /api/local/code-lab/run` — optional loopback-only local Docker runtimes for the legacy Code Lab; disabled in production.
+- `WS /api/local/ghost-terminal/session` — preserved standalone finite fictional stream; not used by the homepage and does not execute commands or code.
 
 Interactive API documentation is available at `/docs` in development and test environments; it is disabled in production.
 
@@ -131,6 +141,7 @@ From PowerShell at the repository root:
 $repoRoot = (git rev-parse --show-toplevel).Trim()
 & (Join-Path $repoRoot 'backend\scripts\setup-local.ps1') -ForTests
 Set-Location $repoRoot
+$env:PYTHONPATH = "$repoRoot;$repoRoot\backend"
 .\backend\.venv\Scripts\python.exe -m pytest -q backend\tests
 npm --prefix frontend ci
 npm --prefix frontend run lint
@@ -151,12 +162,12 @@ The backend tests use isolated temporary SQLite storage, not the repository's `t
 - [Security audit and hardening report](backend/docs/SECURITY_AUDIT.md)
 - [Deployment and recovery](docs/DEPLOYMENT.md)
 - [Code Lab behavior and privacy](docs/CODE_LAB.md)
-- [GHOST Terminal browser demo](docs/GHOST_TERMINAL.md)
+- [GHOST Terminal browser simulation](docs/GHOST_TERMINAL.md)
 
 ## Current limitations
 
 - No production host, domain, cloud account, mail provider, or production secrets are configured by this repository. TOTP flows are implemented but require `ADMIN_TOTP_SECRET` and Admin enrollment in production; PostgreSQL RLS is not configured. Failed logins are throttled by client IP and a hashed-username bucket, but there is no long-term account lockout.
 - The dashboard supports the existing records and bounded account workflows; global branding/security changes and deployment controls are intentionally not available as website actions.
 - The Super Admin can configure official Facebook, Instagram, Discord, and hosted newsletter signup URLs in Site settings. Only configured HTTPS destinations are exposed publicly; newsletter visitor emails are not collected by this site.
-- Next.js `/code-lab` runs local Python, JavaScript, and TypeScript; TypeScript transpilation does not perform semantic type-checking or resolve imported modules. Legacy `/programs.html` additionally runs in-browser SQLite, sandboxed HTML preview, and interactive stdin for Python/JavaScript/TypeScript; Java, C, C++, C#, PHP, Swift, Kotlin, Go, Rust, Scala, Dart, R, and Ruby remain unavailable there. No Docker or remote compiler service is configured. Browser workers cannot provide hard memory limits or a robust hostile-code sandbox; do not enter credentials or sensitive data.
+- Next.js `/code-lab` runs local Python, JavaScript, and TypeScript; TypeScript transpilation does not perform semantic type-checking or resolve imported modules. Legacy `/programs.html` runs browser-local Python, JavaScript, SQL, and sandboxed HTML; TypeScript and 13 other languages require the optional pinned local Docker images and remain unavailable until their smoke tests pass. Container source and input reach only the same-origin local API, and execution is disabled in production; no remote compiler is configured. Browser workers do not provide hard memory limits, and local execution is not a production multi-tenant sandbox; do not enter credentials or sensitive data.
 - The public selection check reveals a membership decision to a high-entropy private reference; legacy 12-character references remain accepted for compatibility. Rotate/reissue legacy references before production and review privacy, consent, and retention requirements before collecting real student data.

@@ -1,547 +1,824 @@
 (() => {
-  const modal = document.getElementById("terminalModal");
-  const stage = modal?.querySelector(".terminal-stage");
-  const screen = modal?.querySelector(".hacker-screen");
-  const closeButton = modal?.querySelector("[data-close-terminal]");
-  const title = modal?.querySelector(".terminal-stage-header strong");
-  const liveLabel = modal?.querySelector(".terminal-live");
-  const runtimeStatus = modal?.querySelector("#terminalRuntimeStatus");
+  "use strict";
 
-  if (!modal || !stage || !screen || !closeButton || !title || !runtimeStatus) return;
-
-  const create = (tag, className, content) => {
-    const element = document.createElement(tag);
-    if (className) element.className = className;
-    if (content !== undefined) element.textContent = content;
-    return element;
-  };
-
-  title.textContent = "GHOST TERMINAL // LOCAL BROWSER APP";
-  if (liveLabel) liveLabel.textContent = "● LOCAL BROWSER APP";
-  stage.setAttribute("aria-label", "GHOST Terminal browser app");
-  screen.classList.add("ghost-screen");
-  screen.replaceChildren();
-
-  const hud = create("div", "ghost-hud");
-  hud.append(
-    create("span", "", "SESSION: LOCAL BROWSER"),
-    create("span", "", "MODE: CLIENT-SIDE / NO HOST ACCESS"),
-  );
-  const notice = create(
-    "p",
-    "ghost-notice",
-    "Browser-native port inspired by ghost_terminal_v2.py. This page runs its own local UI and built-in commands; it does not execute the Tkinter Python file, shell commands, or host actions.",
-  );
-  const soundButton = create("button", "ghost-sound", "SOUND: OFF");
-  soundButton.type = "button";
-  soundButton.setAttribute("aria-pressed", "false");
-  hud.append(soundButton);
-
-  const layout = create("div", "ghost-layout");
-  const logPanel = create("section", "ghost-panel ghost-log-panel");
-  const logTitle = create("div", "ghost-panel-title", "LOCAL APP LOG · BUILT-IN COMMANDS");
-  const log = create("div", "ghost-log");
-  log.setAttribute("role", "log");
-  log.setAttribute("aria-label", "Local browser terminal app output");
-  log.setAttribute("aria-live", "off");
-  const commandForm = create("form", "ghost-command-form");
-  const commandPrompt = create("label", "ghost-command-prompt", "guest@browser:~$");
-  commandPrompt.htmlFor = "ghostCommandInput";
-  const commandInput = create("input", "ghost-command-input");
-  commandInput.id = "ghostCommandInput";
-  commandInput.type = "text";
-  commandInput.autocomplete = "off";
-  commandInput.autocapitalize = "off";
-  commandInput.spellcheck = false;
-  commandInput.setAttribute("aria-label", "Enter a built-in terminal command");
-  const commandSubmit = create("button", "ghost-command-submit", "RUN");
-  commandSubmit.type = "submit";
-  commandForm.append(commandPrompt, commandInput, commandSubmit);
-  logPanel.append(logTitle, log, commandForm);
-
-  const visuals = create("div", "ghost-visuals");
-  const matrixPanel = create("section", "ghost-panel ghost-visual-panel");
-  matrixPanel.append(create("div", "ghost-panel-title", "SYNTHETIC VISUAL STREAM"));
-  const matrix = create("canvas", "ghost-canvas");
-  matrix.setAttribute("aria-label", "Decorative synthetic character animation");
-  matrixPanel.append(matrix);
-
-  const radarPanel = create("section", "ghost-panel ghost-visual-panel");
-  radarPanel.append(create("div", "ghost-panel-title", "LOCAL DEMO RADAR · NO TARGETS"));
-  const radar = create("canvas", "ghost-canvas");
-  radar.setAttribute("aria-label", "Decorative local simulation radar");
-  radarPanel.append(radar);
-  visuals.append(matrixPanel, radarPanel);
-  layout.append(logPanel, visuals);
-
-  const footer = create("div", "ghost-footer");
-  const status = create("span", "ghost-status", "BROWSER APP READY");
-  const progressTrack = create("span", "ghost-progress");
-  progressTrack.setAttribute("aria-label", "Local app progress");
-  const progressFill = create("span", "ghost-progress-fill");
-  progressTrack.append(progressFill);
-  const help = create("span", "ghost-help", "help · status · clear · restart · panel 0–9 · ESC CLOSE");
-  footer.append(status, progressTrack, help);
-  screen.append(hud, notice, layout, footer);
-
-  const messages = [
-    ["[BOOT]", "Starting the GHOST browser app", "cyan"],
-    ["[UI]", "Initializing local canvas and command controls", "green"],
-    ["[SESSION]", "Browser-only session initialized", "blue"],
-    ["[POLICY]", "Built-in commands only · no host access", "purple"],
-    ["[RENDER]", "Updating local visual components", "orange"],
-    ["[SAFETY]", "No network targets or operating-system APIs are used", "green"],
-    ["[INPUT]", "Command input is limited to the built-in app controls", "pink"],
-    ["[READY]", "GHOST TERMINAL BROWSER APP READY", "cyan"],
+  const GREEN = "#00ff66";
+  const DIM = "#00803a";
+  const DARK = "#003b1c";
+  const RED = "#ff3344";
+  const STEPS = [
+    "SCANNING PORTS", "BYPASSING FIREWALL", "CRACKING PASSWORD",
+    "INJECTING PAYLOAD", "DECRYPTING DATABASE", "DOWNLOADING SECRET FILES",
+    "ERASING TRACES",
   ];
-  const steps = [
-    "INITIALIZING UI",
-    "RENDERING CANVASES",
-    "CHECKING LOCAL CONTROLS",
-    "UPDATING APP STATE",
-    "REFRESHING VISUALS",
-  ];
-  const panels = [
-    ["ESTABLISHING CONNECTION", "◉", "Fictional connection animation. No endpoint is contacted."],
-    ["PERMISSION GRANTED", "🔓", "Demo state only. No authorization was performed."],
-    ["ACCESS DENIED", "✖", "Fictional alert. No account or service was checked."],
-    ["MALWARE LAB · BLOCKED DEMO", "☠", "No malware was downloaded, installed, or executed."],
-    ["SELF-DESTRUCT SIMULATION", "599", "Countdown display only. Nothing will be deleted."],
-    ["NEURAL NETWORK TRACING", "⌘", "Synthetic points and connections, drawn in this page."],
-    ["COMPILING CODE · VISUAL ONLY", "</>", "Animation only. No code is compiled or executed."],
-    ["LIVE TRAFFIC · SYNTHETIC", "⌁", "Illustrative graph only. No network traffic is inspected."],
-    ["DOWNLOAD · DEMO ONLY", "▤", "No files or confidential data were accessed."],
-    ["CLASSIFIED · FICTIONAL PROP", "TOP SECRET", "Decorative terminal screen. No restricted data is present."],
-  ];
+  const trigger = document.querySelector(".terminal-trigger");
+  const root = document.getElementById("ghostTerminal");
+  if (!trigger || !root) return;
 
-  let open = false;
-  let lineIndex = 0;
-  let stepIndex = 0;
-  let progress = 0;
-  let lineTimer = 0;
-  let progressTimer = 0;
-  let animationFrame = 0;
-  let overlayTimer = 0;
-  let overlay = null;
-  let soundEnabled = false;
-  let audioContext = null;
-  let previousOverflow = "";
-  let returnFocus = null;
-  let sessionState = "closed";
-  let historyToken = null;
-  let historyTokenSequence = 0;
-  let matrixDrops = [];
-  let radarAngle = 0;
-  let syntheticBlips = [];
+  const closeButton = root.querySelector("[data-gt-close]");
+  const consoleText = root.querySelector(".gt-console-text");
+  const consolePanel = root.querySelector(".gt-console");
+  const matrixCanvas = root.querySelector(".gt-matrix");
+  const radarCanvas = root.querySelector(".gt-radar");
+  const progressCanvas = root.querySelector(".gt-progress");
+  const statusLabel = root.querySelector(".gt-status");
+  const popup = root.querySelector(".gt-popup");
+  const screenHost = root.querySelector(".gt-screen");
+  let session = null;
 
-  const TERMINAL_HISTORY_KEY = "__itclubGhostTerminal";
-  const FOCUSABLE_SELECTOR = 'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+  const randomInt = (minimum, maximum) => Math.floor(Math.random() * (maximum - minimum + 1)) + minimum;
+  const randomFloat = (minimum, maximum) => Math.random() * (maximum - minimum) + minimum;
+  const choose = (items) => items[randomInt(0, items.length - 1)];
 
-  function stripTerminalHistoryState(state) {
-    if (!state || typeof state !== "object" || !(TERMINAL_HISTORY_KEY in state)) return state;
-    const cleanState = { ...state };
-    delete cleanState[TERMINAL_HISTORY_KEY];
-    return Object.keys(cleanState).length ? cleanState : null;
+  function fakeLine() {
+    const ip = `10.${randomInt(0, 255)}.${randomInt(0, 255)}.${randomInt(0, 255)}`;
+    const code = Array.from({ length: 16 }, () => choose("0123456789ABCDEF")).join("");
+    return choose([
+      `[+] connecting to ${ip}:${choose([22, 80, 443, 8080])} ... OK`,
+      `[*] hash 0x${code} matched`,
+      `root@ghost:~# ./exploit --target ${ip} --stealth`,
+      `[!] firewall node ${randomInt(1, 99)} disabled`,
+      `>> packet ${code.slice(0, 8)} intercepted (${randomInt(40, 1500)} bytes)`,
+      `[+] decrypting block ${randomInt(1000, 9999)} :: ${code}`,
+      `[*] proxy chain rerouted via NODE-${code.slice(0, 4)}`,
+    ]);
   }
 
-  if (window.history.state && typeof window.history.state === "object" && TERMINAL_HISTORY_KEY in window.history.state) {
-    window.history.replaceState(stripTerminalHistoryState(window.history.state), "", window.location.href);
-  }
+  function createSound() {
+    const AudioContext = window.AudioContext || window.webkitAudioContext;
+    if (!AudioContext) return { muted: false, play() {}, close() {} };
 
-  function handleBeforeUnload(event) {
-    if (!open) return;
-    event.preventDefault();
-    event.returnValue = "";
-  }
-
-  function handleFocusIn(event) {
-    if (open && !modal.contains(event.target)) closeButton.focus();
-  }
-
-  function handlePopState(event) {
-    if (!open) {
-      if (event.state && typeof event.state === "object" && TERMINAL_HISTORY_KEY in event.state) {
-        window.history.replaceState(stripTerminalHistoryState(event.state), "", window.location.href);
-      }
-      return;
-    }
-    if (!event.state || event.state[TERMINAL_HISTORY_KEY] !== historyToken) close({ fromHistory: true });
-  }
-
-  function handleSessionKeydown(event) {
-    if (!open || event.isComposing) return;
-    if (event.key === "Escape" && !event.isComposing) {
-      event.preventDefault();
-      event.stopPropagation();
-      close();
-      return;
-    }
-    if (event.target instanceof HTMLElement && (
-      event.target.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(event.target.tagName)
-    )) return;
-    if (/^[0-9]$/.test(event.key)) {
-      event.preventDefault();
-      showPanel(Number(event.key));
-      return;
-    }
-    if (event.key === " ") {
-      event.preventDefault();
-      reset();
-      return;
-    }
-    if (event.key.toLowerCase() === "m") {
-      event.preventDefault();
-      toggleSound();
-      return;
-    }
-    if (event.key !== "Tab") return;
-
-    const focusable = [...modal.querySelectorAll(FOCUSABLE_SELECTOR)].filter((element) => element.getClientRects().length > 0);
-    const first = focusable[0] || closeButton;
-    const last = focusable[focusable.length - 1] || closeButton;
-    if (event.shiftKey && (document.activeElement === first || !modal.contains(document.activeElement))) {
-      event.preventDefault();
-      last.focus();
-    } else if (!event.shiftKey && (document.activeElement === last || !modal.contains(document.activeElement))) {
-      event.preventDefault();
-      first.focus();
-    }
-  }
-
-  function attachSessionListeners() {
-    document.addEventListener("keydown", handleSessionKeydown, true);
-    document.addEventListener("focusin", handleFocusIn, true);
-    window.addEventListener("popstate", handlePopState);
-    window.addEventListener("beforeunload", handleBeforeUnload);
-  }
-
-  function detachSessionListeners() {
-    document.removeEventListener("keydown", handleSessionKeydown, true);
-    document.removeEventListener("focusin", handleFocusIn, true);
-    window.removeEventListener("popstate", handlePopState);
-    window.removeEventListener("beforeunload", handleBeforeUnload);
-  }
-
-  function tone(frequency = 440) {
-    if (!soundEnabled) return;
+    let context;
     try {
-      const AudioContextType = window.AudioContext || window.webkitAudioContext;
-      if (!AudioContextType) return;
-      audioContext ||= new AudioContextType();
-      if (audioContext.state === "suspended") void audioContext.resume();
-      const oscillator = audioContext.createOscillator();
-      const gain = audioContext.createGain();
-      const now = audioContext.currentTime;
-      oscillator.type = "square";
-      oscillator.frequency.setValueAtTime(frequency, now);
-      gain.gain.setValueAtTime(0.018, now);
-      gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.045);
-      oscillator.connect(gain);
-      gain.connect(audioContext.destination);
-      oscillator.start(now);
-      oscillator.stop(now + 0.05);
+      context = new AudioContext();
     } catch {
-      // Sound is optional; the visual simulation continues without it.
+      return { muted: false, play() {}, close() {} };
+    }
+
+    const activeNodes = new Set();
+    let muted = false;
+    let activeUntil = 0;
+    const sounds = {
+      boot: [[220, 90], [330, 90], [440, 90], [660, 90], [880, 90]],
+      key: [[1800, 18, 0.12, true]],
+      beep: [[1200, 70], [1600, 70]],
+      alarm: [
+        [880, 180, 0.2, true], [440, 180, 0.2, true],
+        [880, 180, 0.2, true], [440, 180, 0.2, true],
+        [880, 180, 0.2, true], [440, 180, 0.2, true],
+      ],
+      granted: [[523, 110], [659, 110], [784, 110], [1046, 110], [1046, 300]],
+      denied: [[160, 220, 0.25, true], [120, 280, 0.25, true]],
+    };
+
+    function stopAll() {
+      for (const oscillator of activeNodes) {
+        try { oscillator.stop(); } catch { /* An oscillator may have ended naturally. */ }
+      }
+      activeNodes.clear();
+      activeUntil = 0;
+    }
+
+    return {
+      get muted() { return muted; },
+      set muted(value) { muted = Boolean(value); },
+      play(name, important = false) {
+        if (muted || !sounds[name]) return;
+        const now = context.currentTime;
+        if (!important && now < activeUntil) return;
+        if (important) stopAll();
+        void context.resume().catch(() => {});
+
+        let startAt = context.currentTime + 0.005;
+        for (const [frequency, milliseconds, volume = 0.25, square = false] of sounds[name]) {
+          const duration = milliseconds / 1000;
+          const fade = Math.min(80 / 22050, duration / 2);
+          const oscillator = context.createOscillator();
+          const gain = context.createGain();
+          oscillator.type = square ? "square" : "sine";
+          oscillator.frequency.setValueAtTime(frequency, startAt);
+          gain.gain.setValueAtTime(0, startAt);
+          gain.gain.linearRampToValueAtTime(volume, startAt + fade);
+          gain.gain.setValueAtTime(volume, startAt + duration - fade);
+          gain.gain.linearRampToValueAtTime(0, startAt + duration);
+          oscillator.connect(gain);
+          gain.connect(context.destination);
+          oscillator.onended = () => {
+            activeNodes.delete(oscillator);
+            oscillator.disconnect();
+            gain.disconnect();
+          };
+          activeNodes.add(oscillator);
+          oscillator.start(startAt);
+          oscillator.stop(startAt + duration);
+          startAt += duration;
+        }
+        activeUntil = startAt;
+      },
+      close() {
+        stopAll();
+        void context.close().catch(() => {});
+      },
+    };
+  }
+
+  function speak(text, slow = false) {
+    if (!session || session.sound.muted || !window.speechSynthesis || typeof window.SpeechSynthesisUtterance !== "function") return;
+    try {
+      const utterance = new window.SpeechSynthesisUtterance(text);
+      utterance.lang = "en-US";
+      utterance.rate = slow ? 0.68 : 0.9;
+      window.speechSynthesis.speak(utterance);
+    } catch {
+      // Speech synthesis is optional and varies by browser.
     }
   }
 
-  function addLine(entry = null) {
-    const [tag, message, color] = entry || messages[lineIndex % messages.length];
-    const row = create("div", `ghost-line ${color}`);
-    const time = create("span", "ghost-time", `[${new Date().toLocaleTimeString()}]`);
-    const label = create("b", "", tag);
-    const text = create("span", "", message);
-    row.append(time, label, text);
-    log.append(row);
-    while (log.children.length > 120) log.firstElementChild?.remove();
-    log.scrollTop = log.scrollHeight;
-    lineIndex += 1;
-    if (lineIndex % 4 === 0) tone(420 + (lineIndex % 3) * 90);
+  function fitCanvas(canvas) {
+    const context = canvas.getContext("2d");
+    if (!context) return null;
+    const width = Math.max(1, canvas.clientWidth || canvas.getBoundingClientRect().width);
+    const height = Math.max(1, canvas.clientHeight || canvas.getBoundingClientRect().height);
+    const ratio = Math.max(1, window.devicePixelRatio || 1);
+    const pixelWidth = Math.max(1, Math.round(width * ratio));
+    const pixelHeight = Math.max(1, Math.round(height * ratio));
+    if (canvas.width !== pixelWidth) canvas.width = pixelWidth;
+    if (canvas.height !== pixelHeight) canvas.height = pixelHeight;
+    context.setTransform(ratio, 0, 0, ratio, 0, 0);
+    context.clearRect(0, 0, width, height);
+    return { context, width, height };
   }
 
-  function startSession() {
-    sessionState = "running";
-    if (liveLabel) liveLabel.textContent = "● LOCAL BROWSER APP · RUNNING";
-    status.textContent = "LOCAL BROWSER APP RUNNING · BUILT-IN COMMANDS ONLY";
-    addLine();
-    lineTimer = window.setInterval(addLine, 1200);
+  function write(text) {
+    session.lines.push(...String(text).split("\n"));
+    if (session.lines.length > 200) session.lines.splice(0, session.lines.length - 200);
+    consoleText.textContent = `${session.lines.join("\n")}\n`;
+    consolePanel.scrollTop = consolePanel.scrollHeight;
   }
 
-  function stopSession() {
-    window.clearInterval(lineTimer);
-    lineTimer = 0;
-    sessionState = "closed";
-  }
-
-  function writeCommandLine(tag, message, color = "green") {
-    addLine([tag, message, color]);
-  }
-
-  function runCommand(rawCommand) {
-    const raw = rawCommand.trim();
-    if (!raw) return;
-    writeCommandLine("[INPUT]", `guest@browser:~$ ${raw}`, "cyan");
-    const [command, ...args] = raw.toLowerCase().split(/\s+/);
-
-    if (command === "help" && args.length === 0) {
-      writeCommandLine("[HELP]", "help · list built-in commands");
-      writeCommandLine("[HELP]", "status · show local app status");
-      writeCommandLine("[HELP]", "clear · clear this log · restart · reset the app");
-      writeCommandLine("[HELP]", "panel 0–9 · open a local visual panel · exit · close app");
-    } else if (command === "status" && args.length === 0) {
-      writeCommandLine("[STATUS]", "ACTIVE · browser-only · no Python, shell, or network access", "cyan");
-    } else if (command === "clear" && args.length === 0) {
-      log.replaceChildren();
-      writeCommandLine("[CLEAR]", "Local app log cleared.");
-    } else if (command === "restart" && args.length === 0) {
-      reset();
-      writeCommandLine("[RESET]", "Local browser app restarted.");
-    } else if (command === "panel" && args.length === 1 && /^[0-9]$/.test(args[0])) {
-      showPanel(Number(args[0]));
-      writeCommandLine("[PANEL]", `Local visual panel ${args[0]} opened.`);
-    } else if (command === "dismiss" && args.length === 0) {
-      closeOverlay();
-      writeCommandLine("[PANEL]", "Local visual panel dismissed.");
-    } else if (command === "sound" && args.length === 0) {
-      toggleSound();
-      writeCommandLine("[AUDIO]", `Browser audio ${soundEnabled ? "enabled" : "disabled"}.`);
-    } else if (command === "exit" && args.length === 0) {
-      close();
-    } else {
-      writeCommandLine("[COMMAND]", "Unknown or invalid built-in command. Type help.", "orange");
-    }
-  }
-
-  function resizeCanvas(canvas, context) {
-    const bounds = canvas.getBoundingClientRect();
-    const scale = Math.min(window.devicePixelRatio || 1, 2);
-    const width = Math.max(1, Math.floor(bounds.width * scale));
-    const height = Math.max(1, Math.floor(bounds.height * scale));
-    if (canvas.width !== width || canvas.height !== height) {
-      canvas.width = width;
-      canvas.height = height;
-    }
-    context.setTransform(scale, 0, 0, scale, 0, 0);
-    return { width: bounds.width, height: bounds.height };
+  function drawMainProgress() {
+    const canvas = fitCanvas(progressCanvas);
+    if (!canvas) return;
+    canvas.context.fillStyle = GREEN;
+    canvas.context.fillRect(0, 0, canvas.width * session.progress / 100, canvas.height);
   }
 
   function drawMatrix() {
-    const context = matrix.getContext("2d");
-    if (!context) return;
-    const { width, height } = resizeCanvas(matrix, context);
-    context.fillStyle = "rgba(2, 8, 4, 0.24)";
-    context.fillRect(0, 0, width, height);
-    context.font = "12px ui-monospace, monospace";
-    const columns = Math.max(1, Math.floor(width / 15));
-    if (matrixDrops.length !== columns) {
-      matrixDrops = Array.from({ length: columns }, () => Math.random() * height);
+    const canvas = fitCanvas(matrixCanvas);
+    if (!canvas) return;
+    const { context: ctx, width, height } = canvas;
+    const size = 16;
+    const columns = Math.max(1, Math.floor(width / size));
+    if (session.drops.length !== columns) {
+      session.drops = Array.from({ length: columns }, () => randomInt(-height, 0));
     }
-    matrixDrops.forEach((y, index) => {
-      context.fillStyle = index % 4 === 0 ? "#9eff8a" : "#00b949";
-      context.fillText("01ABCDEF#$%&@<>*+"[Math.floor(Math.random() * 16)], index * 15, y);
-      matrixDrops[index] = y > height + 12 ? -Math.random() * height * 0.4 : y + 10;
-    });
+    const colors = ["#ccffdd", GREEN, GREEN, DIM, DIM, DARK, DARK];
+    ctx.font = '11px Consolas, "Courier New", monospace';
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    for (let column = 0; column < session.drops.length; column += 1) {
+      const y = session.drops[column];
+      for (let trail = 0; trail < colors.length; trail += 1) {
+        ctx.fillStyle = colors[trail];
+        ctx.fillText(choose("01ABCDEF#$%&@<>*+="), column * size + 8, y - trail * size);
+      }
+      session.drops[column] = y - 7 * size < height ? y + size : randomInt(-Math.floor(height / 2), 0);
+    }
   }
 
   function drawRadar() {
-    const context = radar.getContext("2d");
-    if (!context) return;
-    const { width, height } = resizeCanvas(radar, context);
-    context.clearRect(0, 0, width, height);
-    const cx = width / 2;
-    const cy = height / 2;
-    const radius = Math.max(8, Math.min(width, height) * 0.42);
-    context.strokeStyle = "rgba(0, 128, 58, 0.8)";
-    context.lineWidth = 1;
-    [1, 0.66, 0.33].forEach((scale) => {
-      context.beginPath();
-      context.arc(cx, cy, radius * scale, 0, Math.PI * 2);
-      context.stroke();
-    });
-    context.beginPath();
-    context.moveTo(cx - radius, cy);
-    context.lineTo(cx + radius, cy);
-    context.moveTo(cx, cy - radius);
-    context.lineTo(cx, cy + radius);
-    context.stroke();
-    radarAngle = (radarAngle + 0.045) % (Math.PI * 2);
-    context.strokeStyle = "#00ff66";
-    context.lineWidth = 2;
-    context.beginPath();
-    context.moveTo(cx, cy);
-    context.lineTo(cx + radius * Math.cos(radarAngle), cy + radius * Math.sin(radarAngle));
-    context.stroke();
-    if (Math.random() < 0.025) {
-      syntheticBlips.push({ angle: Math.random() * Math.PI * 2, distance: 0.2 + Math.random() * 0.7, life: 35 });
+    const canvas = fitCanvas(radarCanvas);
+    if (!canvas) return;
+    const { context: ctx, width, height } = canvas;
+    const centerX = width / 2;
+    const centerY = height / 2;
+    const radius = Math.max(10, Math.min(width, height) / 2 - 12);
+    ctx.strokeStyle = DIM;
+    ctx.lineWidth = 1;
+    for (const scale of [1, 0.66, 0.33]) {
+      ctx.beginPath();
+      ctx.arc(centerX, centerY, radius * scale, 0, Math.PI * 2);
+      ctx.stroke();
     }
-    syntheticBlips = syntheticBlips.filter((blip) => blip.life-- > 0);
-    syntheticBlips.forEach((blip) => {
-      context.fillStyle = "#ff3344";
-      context.beginPath();
-      context.arc(cx + radius * blip.distance * Math.cos(blip.angle), cy + radius * blip.distance * Math.sin(blip.angle), 3, 0, Math.PI * 2);
-      context.fill();
+    ctx.strokeStyle = DARK;
+    ctx.beginPath();
+    ctx.moveTo(centerX - radius, centerY);
+    ctx.lineTo(centerX + radius, centerY);
+    ctx.moveTo(centerX, centerY - radius);
+    ctx.lineTo(centerX, centerY + radius);
+    ctx.stroke();
+
+    session.angle = (session.angle + 6) % 360;
+    const radians = session.angle * Math.PI / 180;
+    ctx.strokeStyle = GREEN;
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.moveTo(centerX, centerY);
+    ctx.lineTo(centerX + radius * Math.cos(radians), centerY + radius * Math.sin(radians));
+    ctx.stroke();
+
+    if (Math.random() < 0.08) session.blips.push([randomFloat(0, Math.PI * 2), randomFloat(0.2, 0.95), 25]);
+    for (const blip of session.blips) {
+      const x = centerX + radius * blip[1] * Math.cos(blip[0]);
+      const y = centerY + radius * blip[1] * Math.sin(blip[0]);
+      ctx.fillStyle = RED;
+      ctx.beginPath();
+      ctx.arc(x, y, 4, 0, Math.PI * 2);
+      ctx.fill();
+      blip[2] -= 1;
+    }
+    session.blips = session.blips.filter((blip) => blip[2] > 0);
+    ctx.fillStyle = GREEN;
+    ctx.font = '10px Consolas, "Courier New", monospace';
+    ctx.textAlign = "left";
+    ctx.textBaseline = "top";
+    ctx.fillText("TARGET TRACKER", 8, 8);
+  }
+
+  function drawPopup(text, color) {
+    popup.textContent = `\n  ${text}  \n`;
+    popup.classList.toggle("is-red", color === RED);
+    popup.hidden = false;
+  }
+
+  function closePopup() {
+    if (!session) return;
+    if (session.popupTimer) window.clearTimeout(session.popupTimer);
+    session.popupTimer = 0;
+    popup.hidden = true;
+    session.paused = false;
+  }
+
+  function showPopup(text, color, soundName, milliseconds) {
+    if (session.screen) {
+      session.paused = false;
+      return;
+    }
+    drawPopup(text, color);
+    session.sound.play(soundName, true);
+    session.popupTimer = window.setTimeout(closePopup, milliseconds);
+  }
+
+  function closeScreen() {
+    if (!session) return;
+    session.screen = null;
+    screenHost.replaceChildren();
+    screenHost.hidden = true;
+  }
+
+  function beginScreen(title, red = false) {
+    closeScreen();
+    const card = document.createElement("section");
+    card.className = `gt-screen-card${red ? " is-red" : ""}`;
+    card.setAttribute("aria-label", title);
+    const header = document.createElement("header");
+    header.className = "gt-screen-header";
+    const heading = document.createElement("h2");
+    heading.className = "gt-screen-title";
+    heading.textContent = title;
+    const close = document.createElement("button");
+    close.className = "gt-screen-close";
+    close.type = "button";
+    close.setAttribute("aria-label", "Close terminal panel");
+    close.textContent = "×";
+    close.addEventListener("click", () => {
+      closeScreen();
+      closeButton.focus({ preventScroll: true });
     });
+    header.append(heading, close);
+    const content = document.createElement("div");
+    content.className = "gt-screen-content";
+    card.append(header, content);
+    screenHost.replaceChildren(card);
+    screenHost.hidden = false;
+    session.screen = { card, heading, content, red, nextTick: 0, tick: 0, type: "static" };
+    return session.screen;
   }
 
-  function animate() {
-    if (!open) return;
-    drawMatrix();
-    drawRadar();
-    animationFrame = window.requestAnimationFrame(animate);
+  function appendLabel(parent, className, text) {
+    const label = document.createElement("p");
+    label.className = className;
+    label.textContent = text;
+    parent.append(label);
+    return label;
   }
 
-  function closeOverlay() {
-    window.clearInterval(overlayTimer);
-    overlayTimer = 0;
-    overlay?.remove();
-    overlay = null;
-    if (open) closeButton.focus();
+  function screenSimple(title, icon, footer, color, soundName, spokenText, red = false) {
+    const screen = beginScreen(title, red);
+    const iconLabel = document.createElement("div");
+    iconLabel.className = "gt-screen-icon";
+    iconLabel.style.color = color;
+    iconLabel.textContent = icon;
+    const footerLabel = document.createElement("p");
+    footerLabel.className = "gt-screen-footer";
+    footerLabel.style.color = color;
+    footerLabel.textContent = footer;
+    screen.content.append(iconLabel, footerLabel);
+    session.sound.play(soundName, true);
+    speak(spokenText);
+    if (red) {
+      screen.type = "flash";
+      screen.interval = 350;
+      screen.nextTick = 0;
+    }
   }
 
-  function showPanel(number) {
-    closeOverlay();
-    const [heading, symbol, explanation] = panels[number];
-    const panel = create("section", "ghost-overlay");
-    panel.setAttribute("role", "region");
-    panel.setAttribute("aria-label", `Simulation panel: ${heading}`);
-    const card = create("div", `ghost-overlay-card${number === 2 || number === 3 || number === 4 ? " alert" : ""}`);
-    const bar = create("div", "ghost-overlay-header");
-    bar.append(create("strong", "", heading), create("span", "", "SIMULATION ONLY"));
-    const dismiss = create("button", "ghost-overlay-close", "×");
-    dismiss.type = "button";
-    dismiss.setAttribute("aria-label", "Close simulation panel");
-    bar.append(dismiss);
-    const glyph = create("div", "ghost-overlay-glyph", symbol);
-    const message = create("p", "ghost-overlay-message", explanation);
-    const meter = create("div", "ghost-overlay-meter");
-    const meterFill = create("span", "ghost-overlay-meter-fill");
-    meter.append(meterFill);
-    card.append(bar, glyph, message, meter);
-    panel.append(card);
-    stage.append(panel);
-    overlay = panel;
-    dismiss.addEventListener("click", closeOverlay);
-    let value = 0;
-    const panelStartedAt = Date.now();
-    overlayTimer = window.setInterval(() => {
-      if (!overlay) return;
-      if (number === 4) {
-        value = Math.max(0, 599 - Math.floor((Date.now() - panelStartedAt) / 1000));
-        glyph.textContent = String(value);
-        return;
+  function screenTopSecret() {
+    const screen = beginScreen("CLASSIFIED", true);
+    const box = document.createElement("div");
+    box.className = "gt-classified-box";
+    box.textContent = "  TOP SECRET  ";
+    const caption = appendLabel(screen.content, "gt-classified-caption", "AUTHORIZED PERSONNEL ONLY");
+    screen.content.insertBefore(box, caption);
+    screen.type = "flash";
+    screen.interval = 350;
+    screen.nextTick = 0;
+    session.sound.play("alarm", true);
+    speak("Top secret. Authorized personnel only.");
+  }
+
+  function addScreenCanvas(screen) {
+    const canvas = document.createElement("canvas");
+    canvas.className = "gt-screen-canvas";
+    screen.content.append(canvas);
+    screen.canvas = canvas;
+    return canvas;
+  }
+
+  function screenConnect() {
+    const screen = beginScreen("ESTABLISHING CONNECTION");
+    addScreenCanvas(screen);
+    screen.type = "connect";
+    screen.interval = 40;
+    screen.nextTick = 0;
+    screen.t = 0;
+    speak("Establishing secure satellite connection. Please stand by.");
+  }
+
+  function screenProgress(title, icon, doneText, red = false, spokenText = "") {
+    const screen = beginScreen(title, red);
+    const iconLabel = document.createElement("div");
+    iconLabel.className = "gt-screen-icon small";
+    iconLabel.style.color = red ? RED : GREEN;
+    iconLabel.textContent = icon;
+    const barWrap = document.createElement("div");
+    barWrap.className = "gt-screen-bar-wrap";
+    barWrap.style.color = red ? RED : GREEN;
+    const bar = document.createElement("canvas");
+    bar.className = "gt-screen-bar";
+    barWrap.append(bar);
+    const percent = appendLabel(screen.content, "gt-screen-percent", "0%");
+    screen.content.append(iconLabel, barWrap);
+    screen.content.append(percent);
+    screen.type = "progress";
+    screen.interval = 100;
+    screen.nextTick = 0;
+    screen.progress = 0;
+    screen.doneText = doneText;
+    screen.bar = bar;
+    screen.percent = percent;
+    if (red) session.sound.play("alarm", true);
+    if (spokenText) speak(spokenText);
+  }
+
+  function drawScreenProgress(screen) {
+    const canvas = fitCanvas(screen.bar);
+    if (!canvas) return;
+    canvas.context.fillStyle = screen.red ? RED : GREEN;
+    canvas.context.fillRect(0, 0, canvas.width * screen.progress / 100, canvas.height);
+  }
+
+  function screenDestruct() {
+    const screen = beginScreen("SELF DESTRUCT", true);
+    const number = document.createElement("div");
+    number.className = "gt-countdown";
+    number.textContent = "599";
+    const caption = appendLabel(screen.content, "gt-countdown-caption", "SEQUENCE ENGAGED");
+    screen.content.append(number, caption);
+    screen.type = "destruct";
+    screen.interval = 1000;
+    screen.nextTick = 0;
+    screen.number = number;
+    screen.count = 599;
+    session.sound.play("alarm", true);
+    speak("Warning. Self destruct sequence engaged.");
+  }
+
+  function screenNeural() {
+    const screen = beginScreen("NEURAL NETWORK TRACING");
+    addScreenCanvas(screen);
+    screen.type = "neural";
+    screen.interval = 50;
+    screen.nextTick = 0;
+    screen.points = Array.from({ length: 26 }, () => [
+      randomFloat(20, 520), randomFloat(20, 280), randomFloat(-3, 3), randomFloat(-3, 3),
+    ]);
+    speak("Tracing neural network.");
+  }
+
+  function screenCompile() {
+    const screen = beginScreen("COMPILING CODE");
+    addScreenCanvas(screen);
+    screen.type = "compile";
+    screen.interval = 70;
+    screen.nextTick = 0;
+    screen.drops = Array.from({ length: 34 }, () => randomInt(-20, 0));
+    speak("Compiling exploit code.");
+  }
+
+  function screenTraffic() {
+    const screen = beginScreen("LIVE TRAFFIC");
+    addScreenCanvas(screen);
+    screen.type = "traffic";
+    screen.interval = 140;
+    screen.nextTick = 0;
+    screen.values = Array.from({ length: 36 }, () => randomFloat(30, 270));
+    speak("Monitoring network traffic.");
+  }
+
+  function openScreen(number) {
+    session.sound.play("beep", true);
+    switch (number) {
+      case 0:
+        screenConnect();
+        break;
+      case 1:
+        screenSimple("PERMISSION GRANTED", "🔓", "ACCESS GRANTED", GREEN, "granted", "Permission granted. Welcome, agent.");
+        break;
+      case 2:
+        screenSimple("ACCESS DENIED", "✖", "INTRUDER ALERT", RED, "denied", "Access denied. Intruder alert.", true);
+        break;
+      case 3:
+        screenProgress("INSTALLING MALWARE", "☠", "MALWARE INSTALLED", true, "Warning. Installing malware.");
+        break;
+      case 4:
+        screenDestruct();
+        break;
+      case 5:
+        screenNeural();
+        break;
+      case 6:
+        screenCompile();
+        break;
+      case 7:
+        screenTraffic();
+        break;
+      case 8:
+        screenProgress("DOWNLOADING CONFIDENTIAL DATA", "📁", "DOWNLOAD COMPLETE", false, "Opening top secret files. Downloading confidential data.");
+        break;
+      case 9:
+        screenTopSecret();
+        break;
+      default:
+        break;
+    }
+  }
+
+  function drawConnection(screen) {
+    const canvas = fitCanvas(screen.canvas);
+    if (!canvas) return;
+    const { context: ctx, width, height } = canvas;
+    ctx.scale(width / 540, height / 300);
+    const t = screen.t;
+    screen.t += 1;
+    const centerX = 270;
+    const centerY = 140;
+    const radius = 95;
+    ctx.strokeStyle = DIM;
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.arc(centerX, centerY, radius, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.lineWidth = 1;
+    for (let index = 0; index < 6; index += 1) {
+      const ellipseRadius = Math.max(2, Math.abs(Math.cos(t / 30 + index * 0.52)) * radius);
+      ctx.beginPath();
+      ctx.ellipse(centerX, centerY, ellipseRadius, radius, 0, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+    for (const latitude of [-0.5, 0, 0.5]) {
+      const dy = radius * Math.sin(latitude);
+      const dx = radius * Math.cos(latitude);
+      ctx.beginPath();
+      ctx.moveTo(centerX - dx, centerY + dy);
+      ctx.lineTo(centerX + dx, centerY + dy);
+      ctx.stroke();
+    }
+    ctx.fillStyle = GREEN;
+    ctx.strokeStyle = GREEN;
+    ctx.setLineDash([4, 6]);
+    for (let index = 0; index < 3; index += 1) {
+      const angle = t / 45 + index * 2.1;
+      const satelliteX = centerX + 165 * Math.cos(angle);
+      const satelliteY = centerY + 105 * Math.sin(angle);
+      ctx.fillRect(satelliteX - 20, satelliteY - 4, 14, 8);
+      ctx.fillRect(satelliteX + 6, satelliteY - 4, 14, 8);
+      ctx.fillRect(satelliteX - 6, satelliteY - 7, 12, 14);
+      ctx.beginPath();
+      ctx.moveTo(satelliteX, satelliteY);
+      ctx.lineTo(centerX, centerY);
+      ctx.stroke();
+    }
+    ctx.setLineDash([]);
+    const message = t < 120 ? `SYNCING SATELLITES${".".repeat(Math.floor(t / 8) % 4)}` : "CONNECTION ESTABLISHED";
+    ctx.fillStyle = GREEN;
+    ctx.font = '700 14px Consolas, "Courier New", monospace';
+    ctx.textAlign = "center";
+    ctx.textBaseline = "alphabetic";
+    ctx.fillText(message, 270, 275);
+    if (t === 120) {
+      screen.heading.textContent = "CONNECTION ESTABLISHED";
+      session.sound.play("granted", true);
+      speak("Connection established.");
+    } else if (t < 120 && t % 30 === 0) {
+      session.sound.play("beep");
+    }
+  }
+
+  function drawNeural(screen) {
+    const canvas = fitCanvas(screen.canvas);
+    if (!canvas) return;
+    const { context: ctx, width, height } = canvas;
+    ctx.scale(width / 540, height / 300);
+    for (const point of screen.points) {
+      point[0] += point[2];
+      point[1] += point[3];
+      if (point[0] < 10 || point[0] > 530) point[2] *= -1;
+      if (point[1] < 10 || point[1] > 290) point[3] *= -1;
+    }
+    ctx.strokeStyle = DIM;
+    for (let first = 0; first < screen.points.length; first += 1) {
+      for (let second = first + 1; second < screen.points.length; second += 1) {
+        const a = screen.points[first];
+        const b = screen.points[second];
+        if (Math.hypot(a[0] - b[0], a[1] - b[1]) < 110) {
+          ctx.beginPath();
+          ctx.moveTo(a[0], a[1]);
+          ctx.lineTo(b[0], b[1]);
+          ctx.stroke();
+        }
       }
-      value = Math.min(100, value + 5);
-      meterFill.style.width = `${value}%`;
-      if (value === 100) window.clearInterval(overlayTimer);
-    }, number === 4 ? 1000 : 90);
-    dismiss.focus();
-    tone(number === 2 || number === 3 || number === 4 ? 190 : 620);
-  }
-
-  function updateProgress() {
-    if (!open) return;
-    progress = Math.min(100, progress + 0.6 + Math.random() * 2.4);
-    progressFill.style.width = `${progress}%`;
-    status.textContent = `LOCAL APP · ${steps[stepIndex]} ... ${Math.floor(progress)}%`;
-    if (progress >= 100) {
-      log.append(create("div", "ghost-step-complete", `===== ${steps[stepIndex]}: COMPLETE =====`));
-      log.scrollTop = log.scrollHeight;
-      progress = 0;
-      stepIndex = (stepIndex + 1) % steps.length;
-      tone(760);
+    }
+    ctx.fillStyle = GREEN;
+    for (const point of screen.points) {
+      ctx.beginPath();
+      ctx.arc(point[0], point[1], 4, 0, Math.PI * 2);
+      ctx.fill();
     }
   }
 
-  function reset() {
-    closeOverlay();
-    lineIndex = 0;
-    stepIndex = 0;
-    progress = 0;
-    progressFill.style.width = "0%";
-    log.replaceChildren();
-    status.textContent = "LOCAL BROWSER APP RESTARTED";
+  function drawCompile(screen) {
+    const canvas = fitCanvas(screen.canvas);
+    if (!canvas) return;
+    const { context: ctx, width, height } = canvas;
+    ctx.scale(width / 540, height / 300);
+    const colors = ["#ccffdd", GREEN, GREEN, DIM, DARK];
+    ctx.font = '11px Consolas, "Courier New", monospace';
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    for (let column = 0; column < screen.drops.length; column += 1) {
+      const y = screen.drops[column];
+      for (let trail = 0; trail < colors.length; trail += 1) {
+        ctx.fillStyle = colors[trail];
+        ctx.fillText(choose("01ABCDEF<>/{}[];="), column * 16 + 8, (y - trail) * 16);
+      }
+      screen.drops[column] = (y - 5) * 16 < 300 ? y + 1 : randomInt(-12, 0);
+    }
   }
 
-  function start(event) {
-    if (open) return;
-    open = true;
-    returnFocus = event.currentTarget instanceof HTMLElement ? event.currentTarget : null;
-    previousOverflow = document.body.style.overflow;
-    document.body.style.overflow = "hidden";
-    const token = typeof window.crypto?.randomUUID === "function"
-      ? window.crypto.randomUUID()
-      : `${Date.now()}-${++historyTokenSequence}`;
-    historyToken = token;
-    const priorHistoryState = stripTerminalHistoryState(window.history.state);
-    const nextHistoryState = priorHistoryState && typeof priorHistoryState === "object"
-      ? { ...priorHistoryState, [TERMINAL_HISTORY_KEY]: token }
-      : { [TERMINAL_HISTORY_KEY]: token };
+  function drawTraffic(screen) {
+    const canvas = fitCanvas(screen.canvas);
+    if (!canvas) return;
+    const { context: ctx, width, height } = canvas;
+    ctx.scale(width / 540, height / 300);
+    screen.values.shift();
+    screen.values.push(randomFloat(30, 270));
+    ctx.strokeStyle = DARK;
+    for (let x = 0; x <= 540; x += 45) {
+      ctx.beginPath();
+      ctx.moveTo(x, 0);
+      ctx.lineTo(x, 300);
+      ctx.stroke();
+    }
+    for (let y = 0; y <= 300; y += 30) {
+      ctx.beginPath();
+      ctx.moveTo(0, y);
+      ctx.lineTo(540, y);
+      ctx.stroke();
+    }
+    ctx.strokeStyle = GREEN;
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    screen.values.forEach((value, index) => {
+      const x = index * 540 / 35;
+      if (index === 0) ctx.moveTo(x, value);
+      else ctx.lineTo(x, value);
+    });
+    ctx.stroke();
+  }
+
+  function tickScreen(now) {
+    const screen = session.screen;
+    if (!screen || now < screen.nextTick) return;
+    screen.nextTick = now + (screen.interval || 50);
+    screen.tick += 1;
+    switch (screen.type) {
+      case "flash":
+        screen.card.classList.toggle("is-flashing", screen.tick % 2 === 1);
+        break;
+      case "connect":
+        drawConnection(screen);
+        break;
+      case "progress":
+        screen.progress = Math.min(100, screen.progress + randomFloat(1, 3.5));
+        drawScreenProgress(screen);
+        screen.percent.textContent = `${Math.floor(screen.progress)}%`;
+        if (screen.progress >= 100) {
+          screen.heading.textContent = screen.doneText;
+          session.sound.play(screen.red ? "alarm" : "granted", true);
+          speak(screen.doneText);
+          screen.type = "static";
+        }
+        break;
+      case "destruct":
+        if (screen.count > 0) {
+          screen.count -= 1;
+          screen.number.textContent = String(screen.count);
+          session.sound.play("beep");
+        }
+        break;
+      case "neural":
+        drawNeural(screen);
+        break;
+      case "compile":
+        drawCompile(screen);
+        break;
+      case "traffic":
+        drawTraffic(screen);
+        break;
+      default:
+        break;
+    }
+  }
+
+  function finishStep() {
+    write(`\n===== ${STEPS[session.step]}: COMPLETE =====\n`);
+    session.progress = 0;
+    session.step += 1;
+    if (session.step === STEPS.length) {
+      session.step = 0;
+      session.paused = true;
+      showPopup("ACCESS GRANTED", GREEN, "granted", 4000);
+    } else if (session.step === 2) {
+      session.paused = true;
+      showPopup("⚠ INTRUSION DETECTED ⚠", RED, "alarm", 2200);
+    } else {
+      session.sound.play("beep", true);
+    }
+  }
+
+  function frame(now) {
+    if (!session) return;
+    if (now >= session.nextMatrix) {
+      drawMatrix();
+      session.nextMatrix = now + 80;
+    }
+    if (now >= session.nextRadar) {
+      drawRadar();
+      session.nextRadar = now + 50;
+    }
+    if (now >= session.nextType) {
+      if (!session.paused) {
+        write(fakeLine());
+        if (Math.random() < 0.6 && !session.screen) session.sound.play("key");
+      }
+      session.nextType = now + randomInt(60, 220);
+    }
+    if (now >= session.nextProgress) {
+      if (!session.paused) {
+        session.progress = Math.min(100, session.progress + randomFloat(0.5, 3.5));
+        statusLabel.textContent = `> ${STEPS[session.step]} ... ${Math.floor(session.progress)}%`;
+        drawMainProgress();
+        if (session.progress >= 100) finishStep();
+      }
+      session.nextProgress = now + 120;
+    }
+    tickScreen(now);
+    session.animation = window.requestAnimationFrame(frame);
+  }
+
+  function restart() {
+    closePopup();
+    closeScreen();
+    session.step = 0;
+    session.progress = 0;
+    session.sound.play("boot", true);
+  }
+
+  function toggleFullscreen() {
     try {
-      window.history.pushState(nextHistoryState, "", window.location.href);
+      const change = document.fullscreenElement
+        ? document.exitFullscreen?.()
+        : root.requestFullscreen?.();
+      if (change && typeof change.catch === "function") change.catch(() => {});
     } catch {
-      historyToken = null;
-    }
-    modal.classList.add("open");
-    modal.setAttribute("aria-hidden", "false");
-    attachSessionListeners();
-    commandInput.focus();
-    status.setAttribute("role", "status");
-    status.setAttribute("aria-live", "off");
-    status.textContent = "LOCAL BROWSER APP RUNNING · BUILT-IN COMMANDS ONLY";
-    runtimeStatus.textContent = "● LOCAL BROWSER APP · ACTIVE";
-    lineIndex = 0;
-    stepIndex = 0;
-    progress = 0;
-    progressFill.style.width = "0%";
-    log.replaceChildren();
-    startSession();
-    progressTimer = window.setInterval(updateProgress, 100);
-    animationFrame = window.requestAnimationFrame(animate);
-  }
-
-  function close({ fromHistory = false } = {}) {
-    if (!open) return;
-    open = false;
-    const closingHistoryToken = historyToken;
-    historyToken = null;
-    detachSessionListeners();
-    stopSession();
-    closeOverlay();
-    window.clearInterval(lineTimer);
-    window.clearInterval(progressTimer);
-    window.cancelAnimationFrame(animationFrame);
-    lineTimer = 0;
-    progressTimer = 0;
-    animationFrame = 0;
-    modal.classList.remove("open");
-    modal.setAttribute("aria-hidden", "true");
-    runtimeStatus.textContent = "● LOCAL BROWSER APP · IDLE";
-    document.body.style.overflow = previousOverflow;
-    if (audioContext && audioContext.state !== "closed") void audioContext.suspend();
-    returnFocus?.focus();
-    returnFocus = null;
-    if (!fromHistory && closingHistoryToken && window.history.state?.[TERMINAL_HISTORY_KEY] === closingHistoryToken) {
-      window.history.back();
+      // The page remains in its full-viewport overlay when fullscreen is unavailable.
     }
   }
 
-  function toggleSound() {
-    soundEnabled = !soundEnabled;
-    soundButton.textContent = `SOUND: ${soundEnabled ? "ON" : "OFF"}`;
-    soundButton.setAttribute("aria-pressed", String(soundEnabled));
-    tone(560);
+  function onKeydown(event) {
+    if (!session) return;
+    if (event.key === "Escape") {
+      event.preventDefault();
+      closeTerminal();
+    } else if (event.key === "F11") {
+      event.preventDefault();
+      toggleFullscreen();
+    } else if (event.key.toLowerCase() === "m") {
+      event.preventDefault();
+      session.sound.muted = !session.sound.muted;
+    } else if (event.code === "Space" || event.key === " ") {
+      event.preventDefault();
+      restart();
+    } else if (/^[0-9]$/.test(event.key)) {
+      event.preventDefault();
+      openScreen(Number(event.key));
+    }
   }
 
-  commandForm.addEventListener("submit", (event) => {
-    event.preventDefault();
-    const rawCommand = commandInput.value;
-    commandInput.value = "";
-    runCommand(rawCommand);
-    if (open) commandInput.focus();
-  });
-  closeButton.addEventListener("click", close);
-  modal.addEventListener("click", (event) => {
-    if (event.target === modal) close();
-  });
-  document.querySelectorAll(".terminal-trigger").forEach((button) => button.addEventListener("click", start));
+  function openTerminal() {
+    if (session) return;
+    const html = document.documentElement;
+    const body = document.body;
+    const scrollStyle = { html: html.style.overflow, body: body.style.overflow };
+    html.style.overflow = "hidden";
+    body.style.overflow = "hidden";
+    root.hidden = false;
+    root.setAttribute("aria-hidden", "false");
+    session = {
+      lines: [],
+      drops: [],
+      step: 0,
+      progress: 0,
+      paused: false,
+      popupTimer: 0,
+      bootTimer: 0,
+      animation: 0,
+      nextType: 0,
+      nextMatrix: 0,
+      nextRadar: 0,
+      nextProgress: 0,
+      angle: 0,
+      blips: [],
+      screen: null,
+      scrollStyle,
+      sound: createSound(),
+    };
+    consoleText.textContent = "";
+    statusLabel.textContent = "";
+    popup.hidden = true;
+    screenHost.replaceChildren();
+    screenHost.hidden = true;
+    document.addEventListener("keydown", onKeydown);
+    session.sound.play("boot", true);
+    session.bootTimer = window.setTimeout(() => speak("Welcome back... hacker.", true), 500);
+    session.animation = window.requestAnimationFrame(frame);
+    closeButton.focus({ preventScroll: true });
+    try {
+      const request = root.requestFullscreen?.();
+      if (request && typeof request.catch === "function") request.catch(() => {});
+    } catch {
+      // Fullscreen is browser-controlled; the overlay itself still covers the page.
+    }
+  }
+
+  function closeTerminal() {
+    if (!session) return;
+    const ending = session;
+    session = null;
+    document.removeEventListener("keydown", onKeydown);
+    if (ending.animation) window.cancelAnimationFrame(ending.animation);
+    if (ending.bootTimer) window.clearTimeout(ending.bootTimer);
+    if (ending.popupTimer) window.clearTimeout(ending.popupTimer);
+    ending.sound.close();
+    if (window.speechSynthesis) window.speechSynthesis.cancel();
+    popup.hidden = true;
+    screenHost.replaceChildren();
+    screenHost.hidden = true;
+    root.hidden = true;
+    root.setAttribute("aria-hidden", "true");
+    document.documentElement.style.overflow = ending.scrollStyle.html;
+    document.body.style.overflow = ending.scrollStyle.body;
+    if (document.fullscreenElement && (document.fullscreenElement === root || root.contains(document.fullscreenElement))) {
+      try {
+        const exit = document.exitFullscreen?.();
+        if (exit && typeof exit.catch === "function") exit.catch(() => {});
+      } catch {
+        // Closing the overlay still works if browser fullscreen cannot be exited programmatically.
+      }
+    }
+    trigger.focus({ preventScroll: true });
+  }
+
+  trigger.addEventListener("click", openTerminal);
+  closeButton.addEventListener("click", closeTerminal);
 })();

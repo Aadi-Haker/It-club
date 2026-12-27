@@ -1,4 +1,4 @@
-import os, secrets, hashlib, hmac, csv, io, json, math, time, ipaddress, re, zlib, base64, asyncio, logging
+import os, secrets, hashlib, hmac, csv, io, json, math, time, ipaddress, re, zlib, base64, asyncio, logging, copy
 from collections import OrderedDict, deque
 from datetime import datetime, timedelta, timezone
 from pathlib import Path, PurePosixPath
@@ -9,7 +9,7 @@ from uuid import uuid4
 from urllib.parse import urlsplit, quote
 from .settings import database_url_from_env
 
-from fastapi import FastAPI, Depends, HTTPException, Query, Request, Response, UploadFile, File
+from fastapi import FastAPI, Depends, HTTPException, Query, Request, Response, UploadFile, File, Body
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
@@ -22,13 +22,9 @@ from redis.exceptions import RedisError
 from sqlalchemy import create_engine, select, func, delete, or_
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import sessionmaker, Session
-from .models import AdminSession, Audit, BackupRun, Base, MemberDraft, MembershipEmailGuard, RbacAccount, Record, RegistrationEmailGuard, SiteSettings
-from .ghost_terminal_launcher import (
-    launch_local_ghost_terminal,
-    stop_local_ghost_terminal,
-    validate_local_ghost_terminal_request,
-)
+from .models import AdminSession, Audit, BackupRun, Base, ContentVersion, MemberDraft, MembershipEmailGuard, RbacAccount, RecycleBinItem, Record, RegistrationEmailGuard, SiteSettings
 from .ghost_terminal_session import create_ghost_terminal_router
+from .code_lab_execution import router as code_lab_execution_router
 from .security_headers import api_content_security_policy, code_lab_worker_content_security_policy, legacy_content_security_policy, websocket_sources_for_origin
 from .telemetry import init_telemetry, instrument_database, instrument_fastapi, log_event, record_cache_lookup, record_http_request, reset_request_id, set_request_id
 
@@ -63,8 +59,9 @@ PUBLIC_EVENTS_CACHE_TTL_SECONDS=public_cache_ttl('PUBLIC_EVENTS_CACHE_TTL_SECOND
 PUBLIC_CONTENT_CACHE_TTL_SECONDS=public_cache_ttl('PUBLIC_CONTENT_CACHE_TTL_SECONDS',60)
 PUBLIC_SITE_SETTINGS_CACHE_TTL_SECONDS=public_cache_ttl('PUBLIC_SITE_SETTINGS_CACHE_TTL_SECONDS',60)
 SITE_ROOT=Path(os.getenv('SITE_ROOT',Path(__file__).resolve().parents[2])).resolve()
-PUBLIC_SITE_FILES={'404.html','500.html','admin-preview-bridge.js','code-lab-legacy.js','code-runner.html','code-runner.js','community.html','events.html','footer.css','footer.js','ghost-terminal.js','index.html','join.html','programs.html','projects.html','results.html','script.js','styles.css','team.html'}
+PUBLIC_SITE_FILES={'404.html','500.html','admin-preview-bridge.js','code-lab-legacy.js','code-runner.html','code-runner.js','community.html','events.html','footer.css','footer.js','index.html','join.html','programs.html','projects.html','results.html','script.js','site-content.js','styles.css','team.html'}
 PUBLIC_SITE_FILES.add('code-lab-worker.js')
+PUBLIC_SITE_FILES.add('ghost-terminal.js')
 PUBLIC_SITE_DIRECTORIES={'admin','assets'}
 PRIVATE_SITE_ROOTS={'backend','docs','frontend','node_modules','platform','.git'}
 PINNED_SINGLE_ASSET_FILES={
@@ -159,6 +156,7 @@ instrument_database(engine)
 
 PUBLIC_CACHE_PREFIX='itclub:public:v1'
 PUBLIC_SITE_SETTINGS_CACHE_KEY=f'{PUBLIC_CACHE_PREFIX}:site-settings'
+PUBLIC_SITE_CONTENT_CACHE_KEY=f'{PUBLIC_CACHE_PREFIX}:site-content'
 def public_cache_get(key):
     if redis_client is None:
         record_cache_lookup('public','miss')
@@ -203,8 +201,22 @@ def db():
     finally: s.close()
 def audit_actor(account_id):
     return 'super_admin' if account_id is None else f'account:{account_id}'
-def audit(s,actor,action,resource,rid='',detail=''):
-    s.add(Audit(actor=actor,action=action,resource=resource,resource_id=str(rid),detail=detail[:1000])); s.commit()
+def audit(s,actor,action,resource,rid='',detail='',role=None,page='',commit=True):
+    if role is None:
+        role='super_admin' if actor=='super_admin' else 'anonymous' if actor=='anonymous' else 'unknown'
+        if isinstance(actor,str) and actor.startswith('account:'):
+            try: account=s.get(RbacAccount,int(actor.partition(':')[2]))
+            except ValueError: account=None
+            if account: role=account.role
+    s.add(Audit(actor=actor,action=action,resource=resource,resource_id=str(rid),detail=detail[:1000],role=role,page=page[:256]))
+    if commit: s.commit()
+
+def recycle_item(s,item_type,item_id,label,deleted_by,snapshot=None,deleted_at=None):
+    item=RecycleBinItem(item_type=item_type,item_id=str(item_id),label=str(label)[:200],
+                        snapshot=snapshot if isinstance(snapshot,dict) else {},deleted_by=deleted_by,
+                        deleted_at=deleted_at or datetime.now(timezone.utc))
+    s.add(item)
+    return item
 password_hasher=PasswordHasher(time_cost=3,memory_cost=65536,parallelism=2,hash_len=32,salt_len=16)
 def password_hash(pw): return password_hasher.hash(pw)
 def legacy_password_hash(pw,salt): return hashlib.pbkdf2_hmac('sha256',pw.encode(),salt,310000).hex()
@@ -270,14 +282,14 @@ ADMIN_PERMISSION_OPTIONS=frozenset({
     'overview:read','content:read','content:create','content:update','content:publish','content:delete',
     'events:read','events:create','events:update','events:delete',
     'projects:read','projects:create','projects:update','projects:delete',
-    'submissions:read','submissions:moderate','submissions:delete','media:read','media:upload',
+    'submissions:read','submissions:moderate','submissions:delete','media:read','media:upload','media:delete',
 })
 ADMIN_DEFAULT_PERMISSIONS=frozenset({
     'overview:read','content:read','content:create','content:update',
     'events:read','events:create','events:update','projects:read','projects:create','projects:update',
     'submissions:read','submissions:moderate','media:read','media:upload',
 })
-MEMBER_PERMISSION_OPTIONS=frozenset({'workspace:read','drafts:read','drafts:create','drafts:update'})
+MEMBER_PERMISSION_OPTIONS=frozenset({'workspace:read','drafts:read','drafts:create','drafts:update','drafts:delete'})
 MEMBER_DEFAULT_PERMISSIONS=frozenset({'workspace:read'})
 SUPER_ADMIN_PERMISSION_OPTIONS=ADMIN_PERMISSION_OPTIONS|MEMBER_PERMISSION_OPTIONS|frozenset({'users:manage','roles:manage','security:manage','settings:manage','deployments:manage','team:manage','audit:read'})
 
@@ -385,7 +397,7 @@ def current_admin(request:Request,s:Session=Depends(db)):
     account_id=data.get('account_id')
     if not isinstance(account_id,int) or row.account_id!=account_id: raise HTTPException(401,'Session expired')
     account=s.get(RbacAccount,account_id)
-    if not account or not account.active or account.username!=username: raise HTTPException(401,'Session expired')
+    if not account or not account.active or account.deleted_at is not None or account.username!=username: raise HTTPException(401,'Session expired')
     if account.role=='admin' and APP_ENV=='production':
         expected_mfa_binding=hashlib.sha256(account.mfa_nonce.encode('utf-8')).hexdigest() if account.mfa_nonce else ''
         if not expected_mfa_binding or data.get('mfa_verified') is not True or not hmac.compare_digest(str(data.get('mfa_nonce_hash','')),expected_mfa_binding):
@@ -397,6 +409,7 @@ def current_admin(request:Request,s:Session=Depends(db)):
 
 app=FastAPI(title='IT Club Management API',version='1.0.0',docs_url=None if APP_ENV=='production' else '/docs',redoc_url=None if APP_ENV=='production' else '/redoc',openapi_url=None if APP_ENV=='production' else '/openapi.json')
 app.include_router(create_ghost_terminal_router(cors_origins, allow_loopback_development=APP_ENV=='development'))
+app.include_router(code_lab_execution_router)
 instrument_fastapi(app)
 
 @app.exception_handler(RequestValidationError)
@@ -579,14 +592,14 @@ login_rate_limit=rate_limit_dependency('admin-login',8,900)
 public_form_rate_limit=rate_limit_dependency('public-form',12,60)
 selection_check_rate_limit=rate_limit_dependency('selection-check',10,60)
 
-def record_failed_login(username):
+def record_failed_login(username,s=None):
     username_digest=hmac.new(SECRET.encode('utf-8'),username.strip().casefold().encode('utf-8'),hashlib.sha256).hexdigest()
     try: retry=rate_limiter.retry_after((username_digest,'admin-login-failure'),20,900)
     except RedisError: raise HTTPException(503,'Rate limiting is temporarily unavailable.')
     if retry is not None: raise HTTPException(429,'Too many sign-in attempts. Please try again later.',headers={'Retry-After':str(retry)})
+    if s is not None: audit(s,'anonymous','failed_login','auth','login',role='anonymous',page='/admin')
 
 class Login(BaseModel): username:str=Field(min_length=1,max_length=80); password:str=Field(min_length=1,max_length=256); totp_code:Optional[str]=Field(default=None,max_length=6)
-class LocalGhostTerminalSession(BaseModel): session_id:str=Field(min_length=1,max_length=80,pattern=r'^[A-Za-z0-9._:-]+$')
 class AccountCreate(BaseModel):
     username:str=Field(min_length=3,max_length=80,pattern=r'^[A-Za-z0-9][A-Za-z0-9._@-]*$')
     password:str=Field(min_length=14,max_length=256)
@@ -597,7 +610,12 @@ class AccountUpdate(BaseModel):
     role:Optional[Literal['admin','member']]=None
     active:Optional[bool]=None
     permissions:Optional[list[str]]=None
+class AccountBulkAction(BaseModel):
+    account_ids:list[int]=Field(min_length=1,max_length=100)
+    action:Literal['block','unblock','delete']
 class PasswordReset(BaseModel): password:str=Field(min_length=14,max_length=256)
+class AuditSelection(BaseModel): ids:Optional[list[int]]=Field(default=None,max_length=500)
+class EmptyRecycleBinInput(BaseModel): confirmation:str=Field(min_length=1,max_length=32)
 class MemberDraftInput(BaseModel): title:str=Field(min_length=1,max_length=160); data:dict=Field(default_factory=dict)
 class Submission(BaseModel):
     name:str=Field(min_length=2,max_length=160); email:EmailStr; data:dict=Field(default_factory=dict); website:Optional[str]=Field(default='',max_length=200)
@@ -610,6 +628,7 @@ class SiteSettingsUpdate(BaseModel):
     instagram_url:Optional[str]=Field(default=None,max_length=2048)
     discord_url:Optional[str]=Field(default=None,max_length=2048)
     newsletter_url:Optional[str]=Field(default=None,max_length=2048)
+class SiteContentInput(BaseModel): content:dict
 
 @app.get('/api/health/live')
 def liveness():
@@ -636,35 +655,6 @@ def api_root():
         'documentation':app.docs_url,
     }
 
-@app.get('/api/local/ghost-terminal/csrf')
-def local_ghost_terminal_csrf(request:Request,response:Response):
-    validate_local_ghost_terminal_request(request,APP_ENV,cors_origins)
-    token=request.cookies.get('itclub_ghost_terminal_csrf')
-    if not token or not re.fullmatch(r'[A-Za-z0-9_-]{32}',token): token=secrets.token_urlsafe(24)
-    response.set_cookie('itclub_ghost_terminal_csrf',token,httponly=False,secure=COOKIE_SECURE,samesite='strict',path='/api/local/ghost-terminal')
-    response.headers['Cache-Control']='no-store'
-    return {'csrf_token':token}
-
-async def local_ghost_terminal_session_body(request:Request):
-    try:
-        return LocalGhostTerminalSession.model_validate(await request.json())
-    except (TypeError,ValueError):
-        raise HTTPException(422,'Invalid terminal session.')
-
-@app.post('/api/local/ghost-terminal')
-async def start_local_ghost_terminal(request:Request):
-    if APP_ENV!='development': raise HTTPException(404,'Local desktop launcher is disabled.')
-    body=await local_ghost_terminal_session_body(request)
-    csrf(request,'itclub_ghost_terminal_csrf')
-    return launch_local_ghost_terminal(request,APP_ENV,cors_origins,body.session_id)
-
-@app.post('/api/local/ghost-terminal/stop')
-async def stop_local_ghost_terminal_route(request:Request):
-    if APP_ENV!='development': raise HTTPException(404,'Local desktop launcher is disabled.')
-    body=await local_ghost_terminal_session_body(request)
-    csrf(request,'itclub_ghost_terminal_csrf')
-    return stop_local_ghost_terminal(request,APP_ENV,cors_origins,body.session_id)
-
 @app.post('/api/auth/login',dependencies=[login_rate_limit])
 def login(body:Login,request:Request,response:Response,s:Session=Depends(db)):
     verify_request_origin(request)
@@ -673,10 +663,10 @@ def login(body:Login,request:Request,response:Response,s:Session=Depends(db)):
     mfa_verified=False
     if hmac.compare_digest(submitted_username.encode('utf-8'),ADMIN_USER.encode('utf-8')):
         if not valid_admin_password(body.password):
-            record_failed_login(submitted_username)
+            record_failed_login(submitted_username,s)
             raise HTTPException(401,'Invalid username or password')
         if APP_ENV=='production' and not verify_totp_code(ADMIN_TOTP_SECRET,body.totp_code,f'super-admin:{ADMIN_USER.casefold()}'):
-            record_failed_login(submitted_username)
+            record_failed_login(submitted_username,s)
             raise HTTPException(401,'Invalid username or password')
         mfa_verified=APP_ENV=='production'
         username=ADMIN_USER
@@ -685,14 +675,14 @@ def login(body:Login,request:Request,response:Response,s:Session=Depends(db)):
         account_id=None
     else:
         account=s.scalar(select(RbacAccount).where(RbacAccount.username==submitted_username.casefold()))
-        if not account or not account.active:
+        if not account or not account.active or account.deleted_at is not None:
             _verify_argon2(_dummy_password_digest,body.password)
-            record_failed_login(submitted_username)
+            record_failed_login(submitted_username,s)
             raise HTTPException(401,'Invalid username or password')
         if not valid_account_password(body.password,account):
             if not account.password_digest.startswith('$argon2id$'):
                 _verify_argon2(_dummy_password_digest,body.password)
-            record_failed_login(submitted_username)
+            record_failed_login(submitted_username,s)
             raise HTTPException(401,'Invalid username or password')
         if not account.password_digest.startswith('$argon2id$'):
             account.password_salt=''
@@ -702,7 +692,7 @@ def login(body:Login,request:Request,response:Response,s:Session=Depends(db)):
             account_secret=account_totp_secret(account)
             if not account_secret: raise HTTPException(403,'Admin MFA must be provisioned by the Super Admin before this account can sign in.')
             if not verify_totp_code(account_secret,body.totp_code,f'admin:{account.id}'):
-                record_failed_login(submitted_username)
+                record_failed_login(submitted_username,s)
                 raise HTTPException(401,'Invalid username or password')
             mfa_verified=True
         username=account.username
@@ -772,9 +762,17 @@ def permission_options(user:Principal=Depends(current_admin)):
     }
 
 @app.get('/api/super-admin/accounts')
-def list_accounts(user:Principal=Depends(current_admin),s:Session=Depends(db)):
+def list_accounts(search:Optional[str]=Query(default=None,max_length=120),role:Optional[Literal['admin','member']]=None,
+                  active:Optional[bool]=None,user:Principal=Depends(current_admin),s:Session=Depends(db)):
     ensure_super_admin(user)
-    return [serialize_account(account) for account in s.scalars(select(RbacAccount).order_by(RbacAccount.created_at.desc(),RbacAccount.id.desc())).all()]
+    filters=[RbacAccount.deleted_at.is_(None)]
+    if role: filters.append(RbacAccount.role==role)
+    if active is not None: filters.append(RbacAccount.active.is_(active))
+    normalized_search=(search or '').strip().casefold()
+    if normalized_search:
+        escaped_search=normalized_search.replace('\\','\\\\').replace('%','\\%').replace('_','\\_')
+        filters.append(func.lower(RbacAccount.username).like(f'%{escaped_search}%',escape='\\'))
+    return [serialize_account(account) for account in s.scalars(select(RbacAccount).where(*filters).order_by(RbacAccount.created_at.desc(),RbacAccount.id.desc())).all()]
 
 @app.post('/api/super-admin/accounts',status_code=201)
 def create_account(body:AccountCreate,request:Request,user:Principal=Depends(current_admin),s:Session=Depends(db)):
@@ -791,11 +789,31 @@ def create_account(body:AccountCreate,request:Request,user:Principal=Depends(cur
     if mfa_setup: result['mfa_setup']=mfa_setup
     return result
 
+@app.post('/api/super-admin/accounts/bulk')
+def bulk_update_accounts(body:AccountBulkAction,request:Request,user:Principal=Depends(current_admin),s:Session=Depends(db)):
+    ensure_super_admin(user); csrf(request)
+    if len(set(body.account_ids))!=len(body.account_ids): raise HTTPException(422,'Account selections cannot contain duplicates.')
+    accounts=s.scalars(select(RbacAccount).where(RbacAccount.id.in_(body.account_ids),RbacAccount.deleted_at.is_(None))).all()
+    if len(accounts)!=len(body.account_ids): raise HTTPException(404,'One or more accounts were not found.')
+    actor=audit_actor(user.account_id)
+    for account in accounts:
+        if body.action=='delete':
+            soft_delete_account(s,account,user)
+            continue
+        active=body.action=='unblock'
+        if account.active==active: continue
+        account.active=active
+        if not active:
+            for session in s.scalars(select(AdminSession).where(AdminSession.account_id==account.id)).all(): session.revoked=True
+        audit(s,actor,'unblock' if active else 'block','account',account.id,role=user.role,commit=False)
+    s.commit()
+    return {'updated':len(accounts),'action':body.action}
+
 @app.patch('/api/super-admin/accounts/{account_id}')
 def update_account(account_id:int,body:AccountUpdate,request:Request,user:Principal=Depends(current_admin),s:Session=Depends(db)):
     ensure_super_admin(user); csrf(request)
     account=s.get(RbacAccount,account_id)
-    if not account: raise HTTPException(404,'Account not found')
+    if not account or account.deleted_at is not None: raise HTTPException(404,'Account not found')
     fields=provided_fields(body)
     if not fields: raise HTTPException(422,'At least one account field must be provided.')
     changes={}
@@ -831,7 +849,8 @@ def update_account(account_id:int,body:AccountUpdate,request:Request,user:Princi
     s.commit()
     audit_changes={key:value for key,value in changes.items() if key!='username'}
     if 'username' in changes: audit_changes['username_changed']=True
-    audit(s,audit_actor(user.account_id),'update','account',account.id,json.dumps(audit_changes,separators=(',',':')))
+    audit_action='block' if changes.get('active') is False else 'unblock' if changes.get('active') is True else 'update'
+    audit(s,audit_actor(user.account_id),audit_action,'account',account.id,json.dumps(audit_changes,separators=(',',':')),role=user.role)
     result=serialize_account(account)
     if mfa_setup: result['mfa_setup']=mfa_setup
     return result
@@ -840,7 +859,7 @@ def update_account(account_id:int,body:AccountUpdate,request:Request,user:Princi
 def reset_account_password(account_id:int,body:PasswordReset,request:Request,user:Principal=Depends(current_admin),s:Session=Depends(db)):
     ensure_super_admin(user); csrf(request)
     account=s.get(RbacAccount,account_id)
-    if not account: raise HTTPException(404,'Account not found')
+    if not account or account.deleted_at is not None: raise HTTPException(404,'Account not found')
     account.password_salt=''; account.password_digest=password_hash(body.password)
     for session in s.scalars(select(AdminSession).where(AdminSession.account_id==account.id)).all(): session.revoked=True
     s.commit(); audit(s,audit_actor(user.account_id),'reset_password','account',account.id)
@@ -850,7 +869,7 @@ def reset_account_password(account_id:int,body:PasswordReset,request:Request,use
 def reset_account_mfa(account_id:int,request:Request,user:Principal=Depends(current_admin),s:Session=Depends(db)):
     ensure_super_admin(user); csrf(request)
     account=s.get(RbacAccount,account_id)
-    if not account or account.role!='admin': raise HTTPException(404,'Admin account not found')
+    if not account or account.deleted_at is not None or account.role!='admin': raise HTTPException(404,'Admin account not found')
     setup=issue_account_totp_setup(account)
     for session in s.scalars(select(AdminSession).where(AdminSession.account_id==account.id)).all(): session.revoked=True
     s.commit(); audit(s,audit_actor(user.account_id),'reset_mfa','account',account.id)
@@ -860,14 +879,29 @@ def reset_account_mfa(account_id:int,request:Request,user:Principal=Depends(curr
 def delete_account(account_id:int,request:Request,user:Principal=Depends(current_admin),s:Session=Depends(db)):
     ensure_super_admin(user); csrf(request)
     account=s.get(RbacAccount,account_id)
-    if not account: raise HTTPException(404,'Account not found')
+    if not account or account.deleted_at is not None: raise HTTPException(404,'Account not found')
+    soft_delete_account(s,account,user)
+    return {'deleted':True,'account_id':account_id}
+
+def soft_delete_account(s,account,user):
+    now=datetime.now(timezone.utc)
+    actor=audit_actor(user.account_id)
+    previous_active=account.active
+    account.active=False
+    account.deleted_at=now
+    account.deleted_by=actor
     for session in s.scalars(select(AdminSession).where(AdminSession.account_id==account.id)).all():
         session.revoked=True
         session.account_id=None
-    s.execute(delete(MemberDraft).where(MemberDraft.owner_id==account.id))
-    s.delete(account); s.commit()
-    audit(s,audit_actor(user.account_id),'delete','account',account_id)
-    return {'deleted':True,'account_id':account_id}
+    drafts=s.scalars(select(MemberDraft).where(MemberDraft.owner_id==account.id,MemberDraft.deleted_at.is_(None))).all()
+    for draft in drafts:
+        draft.deleted_at=now
+        draft.deleted_by=actor
+        recycle_item(s,'draft',draft.id,draft.title,actor,{'owner_id':account.id},now)
+        audit(s,actor,'delete','member_draft',draft.id,role=user.role,commit=False)
+    recycle_item(s,'account',account.id,account.username,actor,{'active':previous_active},now)
+    audit(s,actor,'delete','account',account.id,role=user.role,commit=False)
+    s.commit()
 
 @app.post('/api/super-admin/impersonate/{account_id}')
 def start_admin_view(account_id:int,request:Request,response:Response,user:Principal=Depends(current_admin),s:Session=Depends(db)):
@@ -887,15 +921,225 @@ def stop_admin_view(request:Request,response:Response,user:Principal=Depends(cur
     return {'username':user.username,'role':'super_admin','is_super_admin':True,'acting_as':None}
 
 @app.get('/api/super-admin/audit')
-def super_admin_audit(user:Principal=Depends(current_admin),s:Session=Depends(db)):
+def super_admin_audit(search:Optional[str]=Query(default=None,max_length=120),action:Optional[str]=Query(default=None,max_length=40),
+                      role:Optional[str]=Query(default=None,max_length=16),page_filter:Optional[str]=Query(default=None,max_length=256),
+                      user:Principal=Depends(current_admin),s:Session=Depends(db)):
     ensure_super_admin(user)
-    return [{'id':row.id,'actor':row.actor,'action':row.action,'resource':row.resource,'reference':row.resource_id,
-             'detail':row.detail,'created_at':row.created_at.isoformat()} for row in s.scalars(select(Audit).order_by(Audit.created_at.desc()).limit(500)).all()]
+    filters=[]
+    if action: filters.append(Audit.action==action.strip().lower())
+    if role: filters.append(Audit.role==role.strip().lower())
+    if page_filter: filters.append(Audit.page==page_filter.strip())
+    term=(search or '').strip().casefold()
+    if term:
+        escaped=term.replace('\\','\\\\').replace('%','\\%').replace('_','\\_')
+        pattern=f'%{escaped}%'
+        filters.append(or_(func.lower(Audit.actor).like(pattern,escape='\\'),func.lower(Audit.action).like(pattern,escape='\\'),
+                           func.lower(Audit.resource).like(pattern,escape='\\'),func.lower(Audit.resource_id).like(pattern,escape='\\'),
+                           func.lower(Audit.page).like(pattern,escape='\\')))
+    rows=s.scalars(select(Audit).where(*filters).order_by(Audit.created_at.desc(),Audit.id.desc()).limit(1000)).all()
+    return [serialize_audit(row) for row in rows]
+
+def serialize_audit(row):
+    return {'id':row.id,'actor':row.actor,'role':row.role,'action':row.action,'resource':row.resource,
+            'reference':row.resource_id,'page':row.page,'detail':row.detail,'created_at':row.created_at.isoformat()}
+
+@app.get('/api/super-admin/audit/export')
+def export_activity_log(search:Optional[str]=Query(default=None,max_length=120),user:Principal=Depends(current_admin),s:Session=Depends(db)):
+    ensure_super_admin(user)
+    filters=[]
+    term=(search or '').strip().casefold()
+    if term:
+        escaped=term.replace('\\','\\\\').replace('%','\\%').replace('_','\\_')
+        pattern=f'%{escaped}%'
+        filters.append(or_(func.lower(Audit.actor).like(pattern,escape='\\'),func.lower(Audit.action).like(pattern,escape='\\'),
+                           func.lower(Audit.resource).like(pattern,escape='\\'),func.lower(Audit.resource_id).like(pattern,escape='\\'),
+                           func.lower(Audit.page).like(pattern,escape='\\')))
+    rows=s.scalars(select(Audit).where(*filters).order_by(Audit.created_at.desc(),Audit.id.desc())).all()
+    output=io.StringIO(); writer=csv.writer(output)
+    writer.writerow(['time','user','role','action','page','resource','reference','detail'])
+    for row in rows: writer.writerow([csv_safe(value) for value in [row.created_at.isoformat(),row.actor,row.role,row.action,row.page,row.resource,row.resource_id,row.detail]])
+    return StreamingResponse(iter([output.getvalue()]),media_type='text/csv',headers={'Content-Disposition':'attachment; filename=activity-log.csv'})
+
+@app.post('/api/super-admin/audit/clear')
+def clear_activity_log(request:Request,user:Principal=Depends(current_admin),s:Session=Depends(db),body:Optional[AuditSelection]=Body(default=None)):
+    ensure_super_admin(user); csrf(request)
+    statement=delete(Audit)
+    if body and body.ids is not None: statement=statement.where(Audit.id.in_(body.ids))
+    result=s.execute(statement)
+    actor=audit_actor(user.account_id)
+    audit(s,actor,'clear','audit','',f'{result.rowcount or 0} activity entries cleared',role=user.role,page='/admin/activity-log',commit=False)
+    s.commit()
+    remaining=s.scalar(select(func.count()).select_from(Audit)) or 0
+    return {'cleared':result.rowcount or 0,'remaining':remaining}
+
+def serialize_recycle_item(item):
+    return {'id':item.id,'type':item.item_type,'reference':item.item_id,'label':item.label,
+            'deleted_by':item.deleted_by,'deleted_at':item.deleted_at.isoformat()}
+
+def recycle_media_path(filename):
+    if not re.fullmatch(r'[0-9a-f]{32}\.(png|jpg|webp)',filename): raise HTTPException(404,'Media not found')
+    root=Path(media_root())
+    trash=(root/'.recycle').resolve()
+    target=(trash/filename).resolve()
+    if not trash.is_relative_to(root.resolve()) or target.parent!=trash: raise HTTPException(404,'Media not found')
+    return root,trash,target
+
+@app.get('/api/super-admin/recycle-bin')
+def list_recycle_bin(search:Optional[str]=Query(default=None,max_length=120),user:Principal=Depends(current_admin),s:Session=Depends(db)):
+    ensure_super_admin(user)
+    query=select(RecycleBinItem).order_by(RecycleBinItem.deleted_at.desc(),RecycleBinItem.id.desc())
+    term=(search or '').strip().casefold()
+    if term:
+        escaped=term.replace('\\','\\\\').replace('%','\\%').replace('_','\\_')
+        query=query.where(or_(func.lower(RecycleBinItem.label).like(f'%{escaped}%',escape='\\'),
+                              func.lower(RecycleBinItem.item_type).like(f'%{escaped}%',escape='\\')))
+    return [serialize_recycle_item(item) for item in s.scalars(query.limit(1000)).all()]
+
+@app.post('/api/super-admin/recycle-bin/empty')
+def empty_recycle_bin(body:EmptyRecycleBinInput,request:Request,user:Principal=Depends(current_admin),s:Session=Depends(db)):
+    ensure_super_admin(user); csrf(request)
+    if body.confirmation!='EMPTY RECYCLE BIN': raise HTTPException(422,'Type EMPTY RECYCLE BIN to confirm permanent deletion.')
+    items=s.scalars(select(RecycleBinItem).order_by(RecycleBinItem.id)).all()
+    item_order={'draft':0,'record':1,'media':2,'site-content':3,'site-content-field':3,'account':4}
+    items.sort(key=lambda item:(item_order.get(item.item_type,4),item.id))
+    media_paths=[]
+    for item in items:
+        path=purge_recycle_item(s,item)
+        if path: media_paths.append(path)
+    actor=audit_actor(user.account_id)
+    audit(s,actor,'clear','recycle_bin','',f'{len(items)} recycle-bin items permanently deleted',role=user.role,page='/admin/recycle-bin',commit=False)
+    s.commit()
+    for path in media_paths:
+        try: os.remove(path)
+        except FileNotFoundError: pass
+    return {'emptied':len(items)}
+
+@app.post('/api/super-admin/recycle-bin/{item_id}/restore')
+def restore_recycle_item(item_id:int,request:Request,user:Principal=Depends(current_admin),s:Session=Depends(db)):
+    ensure_super_admin(user); csrf(request)
+    item=s.get(RecycleBinItem,item_id)
+    if not item: raise HTTPException(404,'Recycle-bin item not found')
+    actor=audit_actor(user.account_id)
+    item_type,item_reference=item.item_type,item.item_id
+    media_move=None
+    try:
+        if item_type=='record':
+            record=s.get(Record,int(item.item_id))
+            if not record: raise HTTPException(404,'Record no longer exists')
+            record.deleted_at=None; record.deleted_by=None
+            if record.kind=='registration' and isinstance(record.payload,dict):
+                event_id=record.payload.get('event_id')
+                email=(record.email or '').strip().casefold()
+                if isinstance(event_id,str) and event_id and email and not s.get(RegistrationEmailGuard,{'email_normalized':email,'event_public_id':event_id}):
+                    s.add(RegistrationEmailGuard(email_normalized=email,event_public_id=event_id))
+            invalidate_public_record_cache(record.kind,record.payload.get('slug') if record.kind=='content' and isinstance(record.payload,dict) else None)
+        elif item_type=='draft':
+            draft=s.get(MemberDraft,int(item.item_id))
+            if not draft: raise HTTPException(404,'Draft no longer exists')
+            owner=s.get(RbacAccount,draft.owner_id)
+            if not owner or owner.deleted_at is not None: raise HTTPException(409,'Restore the owning account first.')
+            draft.deleted_at=None; draft.deleted_by=None
+        elif item_type=='account':
+            account=s.get(RbacAccount,int(item.item_id))
+            if not account: raise HTTPException(404,'Account no longer exists')
+            snapshot=item.snapshot if isinstance(item.snapshot,dict) else {}
+            account.deleted_at=None; account.deleted_by=None
+            account.active=snapshot.get('active') if isinstance(snapshot.get('active'),bool) else True
+            for draft_item in s.scalars(select(RecycleBinItem).where(RecycleBinItem.item_type=='draft')).all():
+                draft_snapshot=draft_item.snapshot if isinstance(draft_item.snapshot,dict) else {}
+                if draft_snapshot.get('owner_id')!=account.id: continue
+                draft=s.get(MemberDraft,int(draft_item.item_id))
+                if draft and draft.deleted_at is not None:
+                    draft.deleted_at=None; draft.deleted_by=None
+                    s.delete(draft_item)
+                    audit(s,actor,'restore','member_draft',draft.id,role=user.role,page='/admin/recycle-bin',commit=False)
+        elif item_type in {'site-content','site-content-field'}:
+            settings=s.get(SiteSettings,1)
+            if not settings: settings=SiteSettings(id=1);s.add(settings)
+            content=site_content_values(settings)
+            snapshot=item.snapshot if isinstance(item.snapshot,dict) else {}
+            assign_site_content_path(content,snapshot.get('path',''),snapshot.get('value'),snapshot.get('index'))
+            content=validate_site_content(content)
+            settings.site_content=content
+            record_content_version(s,'site-settings','1',content_version_snapshot('site-settings',settings),actor)
+            invalidate_public_cache_keys(PUBLIC_SITE_CONTENT_CACHE_KEY)
+        elif item_type=='media':
+            root,trash,trash_path=recycle_media_path(item.item_id)
+            active_path=(root/item.item_id).resolve()
+            if active_path.parent!=root.resolve() or not trash_path.is_file(): raise HTTPException(404,'Media file no longer exists')
+            if active_path.exists(): raise HTTPException(409,'A media file with this name already exists')
+            os.replace(str(trash_path),str(active_path))
+            media_move=(active_path,trash_path)
+        else: raise HTTPException(409,'This recycle-bin item type cannot be restored')
+        s.delete(item)
+        audit(s,actor,'restore',item_type,item_reference,role=user.role,page='/admin/recycle-bin',commit=False)
+        s.commit()
+    except IntegrityError:
+        s.rollback()
+        if media_move and media_move[0].exists(): os.replace(str(media_move[0]),str(media_move[1]))
+        raise HTTPException(409,'This item conflicts with existing data and cannot be restored.')
+    except Exception:
+        s.rollback()
+        if media_move and media_move[0].exists(): os.replace(str(media_move[0]),str(media_move[1]))
+        raise
+    return {'restored':True,'type':item_type,'reference':item_reference}
+
+def purge_recycle_item(s,item):
+    item_type,item_id=item.item_type,item.item_id
+    media_path=None
+    if item_type=='record':
+        record=s.get(Record,int(item_id))
+        if record:
+            data=record.payload if isinstance(record.payload,dict) else {}
+            email=(record.email or '').strip().casefold()
+            if record.kind=='membership' and email:
+                guard=s.get(MembershipEmailGuard,email)
+                if guard: s.delete(guard)
+            if record.kind=='registration':
+                event_id=data.get('event_id')
+                if isinstance(event_id,str) and event_id and email:
+                    guard=s.get(RegistrationEmailGuard,{'email_normalized':email,'event_public_id':event_id})
+                    if guard: s.delete(guard)
+            s.execute(delete(ContentVersion).where(ContentVersion.item_type=='record',ContentVersion.item_id.in_([str(record.id),record.public_id])))
+            s.delete(record)
+    elif item_type=='draft':
+        draft=s.get(MemberDraft,int(item_id))
+        if draft: s.delete(draft)
+    elif item_type=='account':
+        account=s.get(RbacAccount,int(item_id))
+        if account:
+            remaining=s.scalar(select(MemberDraft.id).where(MemberDraft.owner_id==account.id).limit(1))
+            if remaining is not None: raise HTTPException(409,'Permanently delete or restore this account\'s drafts first.')
+            for session in s.scalars(select(AdminSession).where(AdminSession.account_id==account.id)).all():
+                session.revoked=True; session.account_id=None
+            s.delete(account)
+    elif item_type=='media':
+        root,trash,trash_path=recycle_media_path(item_id)
+        if trash_path.is_file(): media_path=str(trash_path)
+    elif item_type in {'site-content','site-content-field'}:
+        pass
+    else: raise HTTPException(409,'This recycle-bin item type cannot be permanently deleted')
+    s.delete(item)
+    return media_path
+
+@app.delete('/api/super-admin/recycle-bin/{item_id}')
+def permanently_delete_recycle_item(item_id:int,request:Request,user:Principal=Depends(current_admin),s:Session=Depends(db)):
+    ensure_super_admin(user); csrf(request)
+    item=s.get(RecycleBinItem,item_id)
+    if not item: raise HTTPException(404,'Recycle-bin item not found')
+    item_type,item_reference=item.item_type,item.item_id
+    media_path=purge_recycle_item(s,item)
+    audit(s,audit_actor(user.account_id),'delete_forever',item_type,item_reference,role=user.role,page='/admin/recycle-bin',commit=False)
+    s.commit()
+    if media_path:
+        try: os.remove(media_path)
+        except FileNotFoundError: pass
+    return {'deleted_forever':True,'type':item_type,'reference':item_reference}
 
 @app.get('/api/member/workspace')
 def member_workspace(user:Principal=Depends(current_admin),s:Session=Depends(db)):
     require_permission(user,'workspace:read')
-    rows=s.scalars(select(Record).where(Record.kind.in_(['event','project','content']),Record.status=='published').order_by(Record.updated_at.desc()).limit(200)).all()
+    rows=s.scalars(select(Record).where(Record.kind.in_(['event','project','content']),Record.status=='published',Record.deleted_at.is_(None)).order_by(Record.updated_at.desc()).limit(200)).all()
     return [{'kind':row.kind,'title':row.name,'status':row.status,'updated_at':row.updated_at.isoformat()} for row in rows]
 
 def serialize_draft(draft):
@@ -904,7 +1148,7 @@ def serialize_draft(draft):
 @app.get('/api/member/drafts')
 def list_member_drafts(user:Principal=Depends(current_admin),s:Session=Depends(db)):
     require_permission(user,'drafts:read')
-    query=select(MemberDraft).order_by(MemberDraft.updated_at.desc())
+    query=select(MemberDraft).where(MemberDraft.deleted_at.is_(None)).order_by(MemberDraft.updated_at.desc())
     if not user.is_super_admin: query=query.where(MemberDraft.owner_id==user.account_id)
     return [serialize_draft(draft) for draft in s.scalars(query.limit(200)).all()]
 
@@ -922,13 +1166,28 @@ def create_member_draft(body:MemberDraftInput,request:Request,user:Principal=Dep
 def update_member_draft(draft_id:int,body:MemberDraftInput,request:Request,user:Principal=Depends(current_admin),s:Session=Depends(db)):
     require_permission(user,'drafts:update'); csrf(request)
     if not body.title.strip(): raise HTTPException(422,'Draft title is required.')
-    query=select(MemberDraft).where(MemberDraft.id==draft_id)
+    query=select(MemberDraft).where(MemberDraft.id==draft_id,MemberDraft.deleted_at.is_(None))
     if not user.is_super_admin: query=query.where(MemberDraft.owner_id==user.account_id)
     draft=s.scalar(query)
     if not draft: raise HTTPException(404,'Draft not found')
     draft.title=body.title.strip(); draft.payload=clean_payload(body.data); draft.updated_at=datetime.now(timezone.utc)
     s.commit(); audit(s,audit_actor(user.account_id),'update','member_draft',draft.id)
     return serialize_draft(draft)
+
+@app.delete('/api/member/drafts/{draft_id}')
+def delete_member_draft(draft_id:int,request:Request,user:Principal=Depends(current_admin),s:Session=Depends(db)):
+    require_permission(user,'drafts:delete'); csrf(request)
+    query=select(MemberDraft).where(MemberDraft.id==draft_id,MemberDraft.deleted_at.is_(None))
+    if not user.is_super_admin: query=query.where(MemberDraft.owner_id==user.account_id)
+    draft=s.scalar(query)
+    if not draft: raise HTTPException(404,'Draft not found')
+    actor=audit_actor(user.account_id)
+    draft.deleted_at=datetime.now(timezone.utc)
+    draft.deleted_by=actor
+    recycle_item(s,'draft',draft.id,draft.title,actor,{'owner_id':draft.owner_id},draft.deleted_at)
+    audit(s,actor,'delete','member_draft',draft.id,role=user.role,commit=False)
+    s.commit()
+    return {'deleted':True,'recoverable':True}
 
 def verify_request_origin(request:Request):
     origin=request.headers.get('origin')
@@ -1033,6 +1292,209 @@ def safe_public_link_reference(value):
     return ''
 
 SITE_FOOTER_SETTING_KEYS=('facebook_url','instagram_url','discord_url','newsletter_url')
+SITE_CONTENT_DEFAULTS={
+    'brand':{'name':'IT club','logo':'/assets/logo.png'},
+    'navigation':[
+        {'label':'Home','href':'index.html','visible':True},
+        {'label':'Events','href':'events.html','visible':True},
+        {'label':'Projects','href':'projects.html','visible':True},
+        {'label':'Code Lab','href':'programs.html','visible':True},
+        {'label':'Team','href':'team.html','visible':True},
+        {'label':'Results','href':'results.html','visible':True},
+    ],
+    'join_cta':{'label':'Become a Member','href':'join.html'},
+    'theme':{'accent':'#38bdf8','accent_secondary':'#8b5cf6','background':'#07090f'},
+    'seo':{
+        'home':{'title':'IT Club — Building the Next Generation of Builders','description':'Explore CCRC IT Club events, projects, community programs, and membership opportunities in Lalitpur, Nepal.'},
+        'events':{'title':'Events — IT club','description':'Find CCRC IT Club workshops, hackathons, CTF competitions, and developer meetups.'},
+        'projects':{'title':'Projects — IT club','description':'Explore student software, cybersecurity, and campus technology projects from CCRC IT Club.'},
+        'team':{'title':'IT Club Team','description':'Meet the dedicated students leading technology, events, sponsorships, and innovation at IT club.'},
+        'join':{'title':'Become a Member — IT club','description':'Apply to join CCRC IT Club and connect with students building software, security, design, and AI projects.'},
+        'results':{'title':'Results — IT Club','description':'Verified IT Club competition results, event highlights, and project milestones.'},
+        'programs':{'title':'Code Lab — IT Club','description':'Practice Python, JavaScript, and TypeScript in the CCRC IT Club browser-isolated Code Lab.'},
+        'community':{'title':'Developer Community — IT club','description':'Join the IT Club developer community to connect, learn, and build together.'},
+    },
+    'pages':{
+        'home':{
+            'hero_title':'BUILDING THE NEXT GENERATION OF BUILDERS.',
+            'hero_summary':'The Premier IT & Software Development Club • Building Real-World Tech & Community',
+            'team_title':'Meet Our Core Team','team_link':'View the full team →',
+            'team_featured':['Deepshan Bhatta','Christina Poudel','Sarbesh Mishra','Aayush Adhikari','Sonu Mishra'],
+            'cta_title':'Ready to Build With Us?',
+            'cta_copy':'Check out our upcoming hackathons, open-source projects, full leadership team, or apply to become a member today.',
+            'contact_title':'Contact the IT Club','contact_copy':'Send a message to the club team. Your message will be stored for administrator follow-up.',
+        },
+        'events':{'hero_title':'Upcoming & Past Events','hero_summary':'Join our hands-on bootcamps, national hackathons, CTF competitions, and developer meetups.','schedule_title':'Event Schedule'},
+        'projects':{
+            'hero_title':'IT club Projects','hero_summary':'Student-built portals, developer tools, cybersecurity scanners, and campus utilities.',
+            'section_title':'Explore what we build with','section_copy':'Hands-on learning across software, security, cloud, and emerging technology.',
+            'cards':[
+                {'title':'CampusConnect Portal','description':'Unified dashboard for student notices, club registrations, event QR check-ins, and resource sharing.','category':'TypeScript','metric':'★ 128','visible':True},
+                {'title':'SecuScan CLI','description':'Automated security header and dependency auditor tailored for student hackathon web projects.','category':'Python','metric':'★ 94','visible':True},
+                {'title':'JudgeX Sandbox','description':'Lightweight, fast code execution engine used to grade competitive programming contests on campus.','category':'Rust','metric':'★ 76','visible':True},
+            ],
+        },
+        'team':{
+            'hero_title':'Full IT club Team','hero_summary':'Meet the dedicated students leading technology, events, sponsorships, and innovation at IT club.','section_title':'All Members',
+            'members':[
+                {'name':'Deepshan Bhatta','role':'President • IT club','group':'BOD','bio':'Official IT club leadership & committee member.','image':'/assets/team/deepshan-bhatta.jpeg','visible':True},
+                {'name':'Christina Poudel','role':'Vice President • IT club','group':'BOD','bio':'Official IT club leadership & committee member.','image':'/assets/team/christina-poudel.jpeg','visible':True},
+                {'name':'Sarbesh Mishra','role':'Vice President • IT club','group':'BOD','bio':'Official IT club leadership & committee member.','image':'/assets/team/sarbesh-mishra.jpeg','visible':True},
+                {'name':'Nirbhick Bhandari','role':'Executive Head • IT club','group':'Executive','bio':'Official IT club leadership & committee member.','image':'/assets/team/nirbhick-bhandari.jpeg','visible':True},
+                {'name':'Sakun Senchury','role':'Executive Head • IT club','group':'Executive','bio':'Official IT club leadership & committee member.','image':'/assets/team/sakun-senchury.jpeg','visible':True},
+                {'name':'Sonu Mishra','role':'Secretary • IT club','group':'BOD','bio':'Official IT club leadership & committee member.','image':'/assets/team/sonu-mishra.jpeg','visible':True},
+                {'name':'Aayush Adhikari','role':'Sponsor Director • IT club','group':'Executive','bio':'Official IT club leadership & committee member.','image':'/assets/team/aayush-adhikari.jpeg','visible':True},
+                {'name':'Yogesh Magar','role':'Program Incharge • IT club','group':'Executive','bio':'Official IT club leadership & committee member.','image':'/assets/team/yogesh-magar.jpeg','visible':True},
+                {'name':'Rihanna Upreti','role':'Program Incharge • IT club','group':'Executive','bio':'Official IT club leadership & committee member.','image':'/assets/team/rihanna-upreti.jpeg','visible':True},
+                {'name':'Kailash Sharma','role':'Program Incharge • IT club','group':'Executive','bio':'Official IT club leadership & committee member.','image':'/assets/team/kailash-sharma.jpeg','visible':True},
+                {'name':'Pragyan Adhikari','role':'IT Head • IT club','group':'Tech','bio':'Official IT club leadership & committee member.','image':'/assets/team/pragyan-adhikari.jpeg','visible':True},
+                {'name':'Rojan Basnet','role':'IT Head • IT club','group':'Tech','bio':'Official IT club leadership & committee member.','image':'/assets/team/rojan-basnet.jpeg','visible':True},
+                {'name':'Durga Paudel','role':'Treasurer • IT club','group':'BOD','bio':'Official IT club leadership & committee member.','image':'/assets/team/durga-paudel.jpeg','visible':True},
+                {'name':'Ridip Karki','role':'Advisor • IT club','group':'Advisor','bio':'Official IT club leadership & committee member.','image':'/assets/team/ridip-karki.jpeg','visible':True},
+                {'name':'Rishikesh Paudel','role':'Advisor • IT club','group':'Advisor','bio':'Official IT club leadership & committee member.','image':'/assets/team/rishikesh-paudel.jpeg','visible':True},
+                {'name':'Pranav Yadav','role':'Advisor • IT club','group':'Advisor','bio':'Official IT club leadership & committee member.','image':'/assets/team/pranav-yadav.jpeg','visible':True},
+                {'name':'Smriti Acharya','role':'Content Creator • IT club','group':'Creative','bio':'Official IT club leadership & committee member.','image':'/assets/team/smriti-acharya.jpeg','visible':True},
+            ],
+        },
+        'join':{'hero_title':'Become a Member of IT club','hero_summary':'Join a vibrant community of developers, ethical hackers, designers, and AI builders.','form_title':'Application Form','form_copy':'Please fill in accurate details so our Executive Committee can review your application.','submit_label':'Submit Membership Application'},
+        'results':{
+            'hero_title':'IT Club Selection Results','hero_summary':'Check your IT Club selection result using the private reference provided after your membership application.',
+            'check_title':'Check your selection','check_copy':'Enter the application reference you received after submitting your membership application. Keep it private.',
+            'section_title':'Verified results','section_copy':'Results are shared here once the details have been confirmed by the club team.',
+            'empty_title':'No verified results yet','empty_copy':'There are no official results to display right now. Check back for confirmed updates from club events, competitions, and project work.',
+        },
+        'programs':{'hero_title':'IT Club Code Lab','hero_summary':'Practice programming in a safe, browser-isolated workspace. Python, JavaScript, and TypeScript run locally; no code or input is sent to a remote compiler.'},
+        'community':{'hero_title':'Developer Community','hero_summary':'Connect, learn, and build with the student developer community at CCRC IT Club.'},
+    },
+    'footer':{
+        'description':'Fostering a culture of innovation and excellence in computer science at CCRC. Join us to transform ideas into reality.',
+        'email':'itclub@ccrc.edu.np','location':'CCRC, Balkumari, Lalitpur, Nepal',
+        'updates':'Get notified about upcoming events, workshops, and tech news from CCRC IT Club.',
+        'copyright':'IT Club. All rights reserved.','builder':'Aditya Kumar Pandey','builder_url':'https://www.instagram.com/aadi_32121/',
+        'links':[
+            {'label':'Home','href':'index.html','visible':True},
+            {'label':'About Us','href':'index.html#about','visible':True},
+            {'label':'Events','href':'events.html','visible':True},
+            {'label':'Our Team','href':'team.html','visible':True},
+            {'label':'Join Club','href':'join.html','visible':True},
+        ],
+    },
+    'announcements':[],
+}
+
+def validate_site_href(value):
+    if not isinstance(value,str) or len(value)>2048 or any(ord(char)<32 for char in value): raise HTTPException(422,'Website links must be short, safe URLs.')
+    value=value.strip()
+    if re.fullmatch(r'/?(?:index|events|projects|programs|team|results|join|community)\.html(?:#[A-Za-z0-9_-]+)?',value) or re.fullmatch(r'#[A-Za-z0-9_-]+',value): return value
+    try: parsed=urlsplit(value); parsed.port
+    except ValueError: raise HTTPException(422,'Website links must be safe HTTPS or internal page URLs.')
+    if parsed.scheme=='https' and parsed.hostname and not parsed.username and not parsed.password and not parsed.fragment.startswith('javascript:'): return value
+    raise HTTPException(422,'Website links must be safe HTTPS or internal page URLs.')
+
+def validate_site_image(value):
+    if not isinstance(value,str) or len(value)>2048: raise HTTPException(422,'Public images must use a supported asset path.')
+    if value.startswith('/assets/') or value.startswith('assets/'): return validate_public_media_reference(value,'url')
+    if value.startswith('/api/public/media/'): return validate_public_media_reference(value,'url')
+    raise HTTPException(422,'Public images must use a supported asset path.')
+
+def validate_site_content(payload):
+    if not isinstance(payload,dict) or len(json.dumps(payload,ensure_ascii=False))>80000: raise HTTPException(422,'Site content must be a JSON object smaller than 80 KB.')
+    allowed_top=set(SITE_CONTENT_DEFAULTS)
+    if set(payload)-allowed_top: raise HTTPException(422,'Site content contains an unsupported section.')
+    def clean(value,template,path):
+        if isinstance(template,dict):
+            if not isinstance(value,dict) or set(value)-set(template): raise HTTPException(422,'A site-content section has an unsupported shape.')
+            return {key:clean(value[key],child,f'{path}.{key}') if key in value else copy.deepcopy(child) for key,child in template.items()}
+        if isinstance(template,list):
+            if not isinstance(value,list) or len(value)>80: raise HTTPException(422,'Site-content lists may contain at most 80 items.')
+            item_template=template[0] if template else None
+            if item_template is None and path=='announcements': item_template={'title':'','message':'','href':'','visible':True}
+            if item_template is None and value: raise HTTPException(422,'This site-content list cannot contain items.')
+            return [clean(item,item_template,f'{path}[]') for item in value]
+        if isinstance(template,bool):
+            if not isinstance(value,bool): raise HTTPException(422,'Site-content visibility values must be boolean.')
+            return value
+        if isinstance(template,int):
+            if not isinstance(value,int) or isinstance(value,bool): raise HTTPException(422,'Site-content values must use the current field type.')
+            return max(-10000,min(10000,value))
+        if isinstance(template,str):
+            if not isinstance(value,str) or len(value)>5000 or any(ord(char)<32 and char not in '\n\t' for char in value): raise HTTPException(422,'Site text must be plain text with fewer than 5000 characters.')
+            value=value.strip()
+            if path.endswith('.href') or path=='footer.builder_url':
+                if not value and path.startswith('announcements[]'): return ''
+                return validate_site_href(value)
+            if path.endswith('.logo') or path.endswith('.image'): return validate_site_image(value)
+            if path.startswith('theme.') and not re.fullmatch(r'#[0-9a-fA-F]{6}',value): raise HTTPException(422,'Theme colors must be six-digit hexadecimal colors.')
+            if path=='footer.email' and value and not re.fullmatch(r'[^\s@]+@[^\s@]+\.[^\s@]+',value): raise HTTPException(422,'The footer email address is invalid.')
+            return value
+        raise HTTPException(422,'Site content contains an unsupported value type.')
+    validated={key:clean(payload[key],template,key) if key in payload else copy.deepcopy(template) for key,template in SITE_CONTENT_DEFAULTS.items()}
+    for item in validated['announcements']:
+        if item['visible'] and not item['title'].strip(): raise HTTPException(422,'Visible announcements need a title.')
+    return validated
+
+def site_content_values(settings):
+    if not settings or not isinstance(settings.site_content,dict): return copy.deepcopy(SITE_CONTENT_DEFAULTS)
+    try: return validate_site_content(settings.site_content)
+    except HTTPException: return copy.deepcopy(SITE_CONTENT_DEFAULTS)
+
+def content_version_snapshot(item_type,item):
+    if item_type=='site-settings': return {'site_content':item.site_content if isinstance(item.site_content,dict) else copy.deepcopy(SITE_CONTENT_DEFAULTS)}
+    return {'name':item.name,'status':item.status,'data':item.payload if isinstance(item.payload,dict) else {}}
+
+def record_content_version(s,item_type,item_id,snapshot,edited_by):
+    previous=s.scalar(select(func.max(ContentVersion.version)).where(ContentVersion.item_type==item_type,ContentVersion.item_id==str(item_id))) or 0
+    s.add(ContentVersion(item_type=item_type,item_id=str(item_id),version=previous+1,snapshot=copy.deepcopy(snapshot),edited_by=edited_by,created_at=datetime.now(timezone.utc)))
+
+def site_content_identity(value):
+    if isinstance(value,dict):
+        for key in ('slug','href','name','title','label'):
+            candidate=value.get(key)
+            if isinstance(candidate,str) and candidate.strip(): return key,candidate.strip().casefold()
+    return ('value',json.dumps(value,ensure_ascii=False,sort_keys=True,separators=(',',':')))
+
+def removed_site_content(old,new,path=''):
+    removed=[]
+    if isinstance(old,dict) and isinstance(new,dict):
+        for key,value in old.items():
+            if key in new: removed.extend(removed_site_content(value,new[key],f'{path}.{key}' if path else key))
+    elif isinstance(old,list) and isinstance(new,list):
+        retained={site_content_identity(value) for value in new}
+        removed.extend({'type':'site-content','path':path,'index':index,'value':copy.deepcopy(value)}
+                       for index,value in enumerate(old) if site_content_identity(value) not in retained)
+    elif isinstance(old,str) and isinstance(new,str) and old.strip() and not new.strip():
+        removed.append({'type':'site-content-field','path':path,'value':old})
+    return removed
+
+def record_removed_site_content(s,old,new,actor,role):
+    for removed in removed_site_content(old,new):
+        item_id=uuid4().hex
+        value=removed['value']
+        if isinstance(value,dict): label=next((str(value[key]) for key in ('name','title','label','slug') if value.get(key)),removed['path'].split('.')[-1])
+        else: label=str(value) if removed['type']=='site-content' else removed['path'].split('.')[-1]
+        snapshot={key:value for key,value in removed.items() if key!='type'}
+        recycle_item(s,removed['type'],item_id,label,actor,snapshot)
+        audit(s,actor,'delete','site_content',item_id,removed['path'],role=role,page='/admin/settings',commit=False)
+
+def assign_site_content_path(content,path,value,index=None):
+    parts=path.split('.')
+    if not parts or any(not part or part not in SITE_CONTENT_DEFAULTS and not isinstance(content,dict) for part in parts):
+        raise HTTPException(409,'This content path cannot be restored safely.')
+    target=content
+    for part in parts[:-1]:
+        if not isinstance(target,dict) or part not in target: raise HTTPException(409,'This content section no longer exists.')
+        target=target[part]
+    key=parts[-1]
+    if not isinstance(target,dict) or key not in target: raise HTTPException(409,'This content field no longer exists.')
+    if isinstance(target[key],list):
+        if any(site_content_identity(current)==site_content_identity(value) for current in target[key]):
+            raise HTTPException(409,'This item is already present in the current website content.')
+        insert_at=max(0,min(index if isinstance(index,int) else len(target[key]),len(target[key])))
+        target[key].insert(insert_at,value)
+    else:
+        if target[key] not in ('',None): raise HTTPException(409,'This field has changed since it was deleted.')
+        target[key]=value
+
 SITE_FOOTER_ALLOWED_HOSTS={
     'facebook_url':('facebook.com','fb.com'),
     'instagram_url':('instagram.com',),
@@ -1165,7 +1627,7 @@ def membership(body:Submission,request:Request,s:Session=Depends(db)):
 
 @app.post('/api/public/selection-check',dependencies=[selection_check_rate_limit])
 def selection_check(body:SelectionCheck,s:Session=Depends(db)):
-    record=s.scalar(select(Record).where(Record.kind=='membership',Record.public_id==body.reference.upper()))
+    record=s.scalar(select(Record).where(Record.kind=='membership',Record.public_id==body.reference.upper(),Record.deleted_at.is_(None)))
     if not record:
         return {'result':'not_found','message':'No matching application was found. Check your reference or contact the IT Club team.'}
     if record.status in {'approved','selected'}:
@@ -1182,13 +1644,13 @@ def registration(body:Submission,request:Request,s:Session=Depends(db)):
     event_id=body.data.get('event_id')
     if not isinstance(event_id,str) or not event_id.strip(): raise HTTPException(422,'Event ID is required')
     event_id=event_id.strip().upper()
-    event=s.scalar(select(Record).where(Record.kind=='event',Record.public_id==event_id))
+    event=s.scalar(select(Record).where(Record.kind=='event',Record.public_id==event_id,Record.deleted_at.is_(None)))
     if not event: raise HTTPException(404,'Event not found')
     event_data=event.payload if isinstance(event.payload,dict) else {}
     if event.status!='published' or event_data.get('registration_open') is not True:
         raise HTTPException(409,'This event is not open for registration')
     normalized_email=str(body.email).strip().casefold()
-    existing=s.scalars(select(Record).where(Record.kind=='registration',func.lower(Record.email)==normalized_email)).all()
+    existing=s.scalars(select(Record).where(Record.kind=='registration',Record.deleted_at.is_(None),func.lower(Record.email)==normalized_email)).all()
     for record in existing:
         previous_data=record.payload if isinstance(record.payload,dict) else {}
         previous_event_id=previous_data.get('event_id')
@@ -1211,12 +1673,21 @@ def public_site_settings(response:Response,s:Session=Depends(db)):
     values=public_site_settings_values(s.get(SiteSettings,1))
     public_cache_set(PUBLIC_SITE_SETTINGS_CACHE_KEY,values,PUBLIC_SITE_SETTINGS_CACHE_TTL_SECONDS)
     return values
+
+@app.get('/api/public/site-content')
+def public_site_content(response:Response,s:Session=Depends(db)):
+    response.headers['Cache-Control']='no-store'
+    cached=public_cache_get(PUBLIC_SITE_CONTENT_CACHE_KEY)
+    if cached is not None: return cached
+    content=site_content_values(s.get(SiteSettings,1))
+    public_cache_set(PUBLIC_SITE_CONTENT_CACHE_KEY,content,PUBLIC_SITE_SETTINGS_CACHE_TTL_SECONDS)
+    return content
 @app.get('/api/public/content/{slug}')
 def public_content(slug:str,s:Session=Depends(db)):
     cache_key=public_content_cache_key(slug)
     cached=public_cache_get(cache_key)
     if cached is not None: return cached
-    r=s.scalar(select(Record).where(Record.kind=='content',Record.payload['slug'].as_string()==slug,Record.status=='published').order_by(Record.updated_at.desc(),Record.id.desc()).limit(1))
+    r=s.scalar(select(Record).where(Record.kind=='content',Record.payload['slug'].as_string()==slug,Record.status=='published',Record.deleted_at.is_(None)).order_by(Record.updated_at.desc(),Record.id.desc()).limit(1))
     if not r: raise HTTPException(404,'Content not found')
     payload=r.payload if isinstance(r.payload,dict) else {}
     limits={'title':160,'summary':2000,'description':2000,'announcement':2000,'message':2000}
@@ -1232,7 +1703,7 @@ def public_events(limit:int=Query(default=12,ge=1,le=50),s:Session=Depends(db)):
     cache_key=f'{PUBLIC_CACHE_PREFIX}:events:{limit}'
     cached=public_cache_get(cache_key)
     if cached is not None: return cached
-    rows=s.scalars(select(Record).where(Record.kind=='event',Record.status.in_(['published','completed'])).order_by(Record.created_at.desc(),Record.id.desc()).limit(limit)).all()
+    rows=s.scalars(select(Record).where(Record.kind=='event',Record.status.in_(['published','completed']),Record.deleted_at.is_(None)).order_by(Record.created_at.desc(),Record.id.desc()).limit(limit)).all()
     events=[]
     for r in rows:
         data=r.payload if isinstance(r.payload,dict) else {}
@@ -1251,7 +1722,7 @@ def public_collection(kind,limit,s):
     cache_key=public_collection_cache_key(kind)
     cached=public_cache_get(cache_key)
     if cached is not None: return cached[:limit]
-    records=s.scalars(select(Record).where(Record.kind==kind,Record.status=='published').order_by(Record.created_at.desc(),Record.id.desc()).limit(100)).all()
+    records=s.scalars(select(Record).where(Record.kind==kind,Record.status=='published',Record.deleted_at.is_(None)).order_by(Record.created_at.desc(),Record.id.desc()).limit(100)).all()
     items=[]
     for record in records:
         data=record.payload if isinstance(record.payload,dict) else {}
@@ -1307,8 +1778,87 @@ def update_site_settings(body:SiteSettingsUpdate,request:Request,user:Principal=
         for key,value in validated.items(): setattr(settings,key,value)
         s.commit()
     invalidate_public_cache_keys(PUBLIC_SITE_SETTINGS_CACHE_KEY)
-    audit(s,audit_actor(user.account_id),'update','site_settings',1,json.dumps(validated,separators=(',',':')))
+    audit(s,audit_actor(user.account_id),'update','site_settings',1,json.dumps({'updated_fields':sorted(validated)},separators=(',',':')),role=user.role,page='/admin/settings')
     return site_settings_values(settings)
+
+@app.get('/api/super-admin/site-content')
+def get_site_content(user:Principal=Depends(current_admin),s:Session=Depends(db)):
+    ensure_super_admin(user)
+    return site_content_values(s.get(SiteSettings,1))
+
+@app.put('/api/super-admin/site-content')
+def update_site_content(body:SiteContentInput,request:Request,user:Principal=Depends(current_admin),s:Session=Depends(db)):
+    ensure_super_admin(user); csrf(request)
+    content=validate_site_content(body.content)
+    settings=s.get(SiteSettings,1)
+    old_content=site_content_values(settings)
+    actor=audit_actor(user.account_id)
+    record_removed_site_content(s,old_content,content,actor,user.role)
+    if not settings:
+        settings=SiteSettings(id=1)
+        s.add(settings)
+    settings.site_content=content
+    record_content_version(s,'site-settings','1',content_version_snapshot('site-settings',settings),actor)
+    s.commit()
+    invalidate_public_cache_keys(PUBLIC_SITE_CONTENT_CACHE_KEY)
+    audit(s,audit_actor(user.account_id),'publish','site_content',1,role=user.role,page='/admin/settings')
+    return {'content':content,'version':s.scalar(select(func.max(ContentVersion.version)).where(ContentVersion.item_type=='site-settings',ContentVersion.item_id=='1'))}
+
+def serialize_content_version(version):
+    return {'id':version.id,'version':version.version,'item_type':version.item_type,'item_id':version.item_id,
+            'snapshot':version.snapshot,'edited_by':version.edited_by,'created_at':version.created_at.isoformat()}
+
+@app.get('/api/super-admin/content/{item_type}/{item_id}/versions')
+def list_content_versions(item_type:str,item_id:str,user:Principal=Depends(current_admin),s:Session=Depends(db)):
+    ensure_super_admin(user)
+    if item_type=='record':
+        record=s.scalar(select(Record).where(Record.public_id==item_id))
+        version_item_id=item_id
+        if not record:
+            try: record=s.get(Record,int(item_id))
+            except ValueError: record=None
+            if record: version_item_id=str(record.id)
+        if not record or record.kind not in {'event','project','team','content'}: raise HTTPException(404,'Versioned content not found')
+    elif item_type=='site-settings' and item_id=='1':
+        if not s.get(SiteSettings,1): return []
+        version_item_id=item_id
+    else: raise HTTPException(404,'Versioned content not found')
+    versions=s.scalars(select(ContentVersion).where(ContentVersion.item_type==item_type,ContentVersion.item_id==version_item_id).order_by(ContentVersion.version.desc()).limit(100)).all()
+    return [serialize_content_version(version) for version in versions]
+
+@app.post('/api/super-admin/content/{item_type}/{item_id}/versions/{version}/restore')
+def restore_content_version(item_type:str,item_id:str,version:int,request:Request,user:Principal=Depends(current_admin),s:Session=Depends(db)):
+    ensure_super_admin(user); csrf(request)
+    source=s.scalar(select(ContentVersion).where(ContentVersion.item_type==item_type,ContentVersion.item_id==item_id,ContentVersion.version==version))
+    if not source: raise HTTPException(404,'Content version not found')
+    if item_type=='record':
+        record=s.scalar(select(Record).where(Record.public_id==item_id))
+        if not record:
+            try: record=s.get(Record,int(item_id))
+            except ValueError: record=None
+        if not record or record.deleted_at is not None or record.kind not in {'event','project','team','content'}: raise HTTPException(404,'Versioned content not found')
+        snapshot=source.snapshot if isinstance(source.snapshot,dict) else {}
+        name=snapshot.get('name'); status=snapshot.get('status'); data=snapshot.get('data')
+        if not isinstance(name,str) or not isinstance(status,str) or status not in RECORD_STATUS_ALLOWLISTS[record.kind]: raise HTTPException(409,'This content version cannot be restored.')
+        if record.kind=='content' and status=='published': require_permission(user,'content:publish')
+        payload=validate_public_content_data(record.kind,data if isinstance(data,dict) else {})
+        record.name=name[:160]; record.status=status; record.payload=payload
+        record_content_version(s,'record',record.public_id,content_version_snapshot('record',record),audit_actor(user.account_id))
+        invalidate_public_record_cache(record.kind,payload.get('slug') if record.kind=='content' else None)
+        resource=record.kind
+    elif item_type=='site-settings' and item_id=='1':
+        settings=s.get(SiteSettings,1)
+        if not settings: settings=SiteSettings(id=1);s.add(settings)
+        snapshot=source.snapshot if isinstance(source.snapshot,dict) else {}
+        content=validate_site_content(snapshot.get('site_content'))
+        settings.site_content=content
+        record_content_version(s,'site-settings','1',content_version_snapshot('site-settings',settings),audit_actor(user.account_id))
+        invalidate_public_cache_keys(PUBLIC_SITE_CONTENT_CACHE_KEY)
+        resource='site_content'
+    else: raise HTTPException(404,'Versioned content not found')
+    s.commit()
+    audit(s,audit_actor(user.account_id),'restore',resource,item_id,role=user.role,page='/admin/settings')
+    return {'restored':True,'version':version}
 
 MANAGED_RECORD_KINDS=('membership','registration','contact','event','project','team','content')
 RECORD_READ_PERMISSION={
@@ -1340,16 +1890,16 @@ def overview(user:Principal=Depends(current_admin),s:Session=Depends(db)):
     visible_kinds=[kind for kind in MANAGED_RECORD_KINDS if has_permission(user,RECORD_READ_PERMISSION[kind])]
     counts={kind:0 for kind in MANAGED_RECORD_KINDS}
     if visible_kinds:
-        grouped_counts=s.execute(select(Record.kind,func.count()).where(Record.kind.in_(visible_kinds)).group_by(Record.kind)).all()
+        grouped_counts=s.execute(select(Record.kind,func.count()).where(Record.kind.in_(visible_kinds),Record.deleted_at.is_(None)).group_by(Record.kind)).all()
         counts.update({kind:count for kind,count in grouped_counts})
-    latest=s.scalars(select(Record).where(Record.kind.in_(visible_kinds)).order_by(Record.created_at.desc()).limit(8)).all() if visible_kinds else []
+    latest=s.scalars(select(Record).where(Record.kind.in_(visible_kinds),Record.deleted_at.is_(None)).order_by(Record.created_at.desc()).limit(8)).all() if visible_kinds else []
     return {'counts':counts,'recent':[serialize(r) for r in latest]}
 def serialize(r): return {'id':r.id,'reference':r.public_id,'kind':r.kind,'status':r.status,'name':r.name,'email':r.email,'data':r.payload,'created_at':r.created_at.isoformat()}
 @app.get('/api/admin/records/{kind}')
 def list_records(kind:str,page:int=Query(default=1,ge=1,le=100000),page_size:int=Query(default=50,ge=1,le=100),search:Optional[str]=Query(default=None,max_length=120),status:Optional[str]=Query(default=None,max_length=32),user:Principal=Depends(current_admin),s:Session=Depends(db)):
     if kind not in MANAGED_RECORD_KINDS: raise HTTPException(404,'Unknown resource')
     require_permission(user,RECORD_READ_PERMISSION[kind])
-    filters=[Record.kind==kind]
+    filters=[Record.kind==kind,Record.deleted_at.is_(None)]
     if status:
         status=status.strip().lower()
         if status not in RECORD_STATUS_ALLOWLISTS[kind]: raise HTTPException(422,'Invalid status filter for this resource')
@@ -1376,17 +1926,20 @@ def add_record(kind:str,body:ContentInput,request:Request,user:Principal=Depends
     if status not in allowed_statuses: raise HTTPException(422,'Invalid status for this resource')
     if kind=='content' and status=='published': require_permission(user,'content:publish')
     payload=validate_public_content_data(kind,body.data)
-    r=Record(kind=kind,name=body.title.strip(),payload=payload,status=status); s.add(r); s.commit(); s.refresh(r)
+    r=Record(kind=kind,name=body.title.strip(),payload=payload,status=status); s.add(r); s.flush()
+    record_content_version(s,'record',r.public_id,content_version_snapshot('record',r),audit_actor(user.account_id))
+    s.commit(); s.refresh(r)
     invalidate_public_record_cache(kind,r.payload.get('slug') if isinstance(r.payload,dict) else None)
     audit(s,audit_actor(user.account_id),'create',kind,r.public_id); return serialize(r)
 @app.patch('/api/admin/records/{record_id}')
 def update_record(record_id:int,body:UpdateRecord,request:Request,user:Principal=Depends(current_admin),s:Session=Depends(db)):
     csrf(request); r=s.get(Record,record_id)
-    if not r: raise HTTPException(404,'Record not found')
+    if not r or r.deleted_at is not None: raise HTTPException(404,'Record not found')
     permission=RECORD_UPDATE_PERMISSION.get(r.kind)
     if not permission: raise HTTPException(403,'Permission denied')
     require_permission(user,permission)
     old_content_slug=(r.payload.get('slug') if r.kind=='content' and isinstance(r.payload,dict) else None)
+    old_status=r.status
     if body.status is not None:
         if body.status not in RECORD_STATUS_ALLOWLISTS.get(r.kind,frozenset()): raise HTTPException(422,'Invalid status for this resource')
         if r.kind=='content' and body.status=='published': require_permission(user,'content:publish')
@@ -1400,13 +1953,17 @@ def update_record(record_id:int,body:UpdateRecord,request:Request,user:Principal
             if updated_payload.get('event_id')!=previous_payload.get('event_id'):
                 raise HTTPException(422,'The event for an existing registration cannot be changed.')
         r.payload=updated_payload
-    r.updated_at=datetime.now(timezone.utc); s.commit()
+    r.updated_at=datetime.now(timezone.utc)
+    if r.kind in {'event','project','team','content'}:
+        record_content_version(s,'record',r.public_id,content_version_snapshot('record',r),audit_actor(user.account_id))
+    s.commit()
     invalidate_public_record_cache(r.kind,old_content_slug,r.payload.get('slug') if isinstance(r.payload,dict) else None)
-    audit(s,audit_actor(user.account_id),'update',r.kind,r.public_id); return serialize(r)
+    action='publish' if old_status!='published' and r.status=='published' else 'update'
+    audit(s,audit_actor(user.account_id),action,r.kind,r.public_id,role=user.role); return serialize(r)
 @app.delete('/api/admin/records/{record_id}')
 def delete_record(record_id:int,request:Request,user:Principal=Depends(current_admin),s:Session=Depends(db)):
     csrf(request); r=s.get(Record,record_id)
-    if not r: raise HTTPException(404,'Record not found')
+    if not r or r.deleted_at is not None: raise HTTPException(404,'Record not found')
     kind,rid=r.kind,r.public_id
     content_slug=r.payload.get('slug') if kind=='content' and isinstance(r.payload,dict) else None
     permission=RECORD_DELETE_PERMISSION.get(kind)
@@ -1417,24 +1974,30 @@ def delete_record(record_id:int,request:Request,user:Principal=Depends(current_a
         email_normalized=(r.email or '').strip().casefold()
         if isinstance(event_public_id,str) and event_public_id:
             remaining=s.scalar(select(func.count()).select_from(Record).where(
-                Record.kind=='registration',Record.id!=r.id,func.lower(Record.email)==email_normalized,
+                Record.kind=='registration',Record.id!=r.id,Record.deleted_at.is_(None),func.lower(Record.email)==email_normalized,
                 Record.payload['event_id'].as_string()==event_public_id,
             )) or 0
             if not remaining:
                 guard=s.get(RegistrationEmailGuard,{'email_normalized':email_normalized,'event_public_id':event_public_id})
                 if guard: s.delete(guard)
-    s.delete(r); s.commit()
+    actor=audit_actor(user.account_id)
+    now=datetime.now(timezone.utc)
+    r.deleted_at=now
+    r.deleted_by=actor
+    recycle_item(s,'record',r.id,r.name,actor,{'kind':kind,'reference':rid},now)
+    audit(s,actor,'delete',kind,rid,role=user.role,commit=False)
+    s.commit()
     invalidate_public_record_cache(kind,content_slug)
-    audit(s,audit_actor(user.account_id),'delete',kind,rid); return {'deleted':True}
+    return {'deleted':True,'recoverable':True}
 @app.get('/api/admin/audit')
 def audit_logs(user:Principal=Depends(current_admin),s:Session=Depends(db)):
     ensure_super_admin(user)
-    return [{'id':a.id,'actor':a.actor,'action':a.action,'resource':a.resource,'reference':a.resource_id,'detail':a.detail,'created_at':a.created_at.isoformat()} for a in s.scalars(select(Audit).order_by(Audit.created_at.desc()).limit(300)).all()]
+    return [serialize_audit(a) for a in s.scalars(select(Audit).order_by(Audit.created_at.desc()).limit(300)).all()]
 @app.get('/api/admin/export/{kind}')
 def export(kind:str,user:Principal=Depends(current_admin),s:Session=Depends(db)):
     if kind not in MANAGED_RECORD_KINDS: raise HTTPException(404,'Unknown resource')
     require_permission(user,RECORD_READ_PERMISSION[kind])
-    rows=s.scalars(select(Record).where(Record.kind==kind).order_by(Record.created_at.desc())).all(); out=io.StringIO(); w=csv.writer(out); w.writerow(['reference','kind','status','name','email','created_at','data'])
+    rows=s.scalars(select(Record).where(Record.kind==kind,Record.deleted_at.is_(None)).order_by(Record.created_at.desc())).all(); out=io.StringIO(); w=csv.writer(out); w.writerow(['reference','kind','status','name','email','created_at','data'])
     for r in rows: w.writerow([csv_safe(value) for value in [r.public_id,r.kind,r.status,r.name,r.email,r.created_at.isoformat(),str(r.payload)]])
     return StreamingResponse(iter([out.getvalue()]),media_type='text/csv',headers={'Content-Disposition':f'attachment; filename={kind}.csv'})
 
@@ -1566,6 +2129,20 @@ def media_root():
         raise HTTPException(500,'Media storage must be outside public site directories.')
     return str(root)
 
+def site_content_references_media(value,reference):
+    if isinstance(value,str): return value==reference
+    if isinstance(value,dict): return any(site_content_references_media(item,reference) for item in value.values())
+    if isinstance(value,list): return any(site_content_references_media(item,reference) for item in value)
+    return False
+
+@app.get('/api/admin/media')
+def list_media(user:Principal=Depends(current_admin)):
+    require_permission(user,'media:read')
+    root=media_root()
+    if not os.path.isdir(root): return []
+    return [{'filename':name,'url':f'/api/admin/media/{name}'} for name in sorted(os.listdir(root))
+            if re.fullmatch(r'[0-9a-f]{32}\.(png|jpg|webp)',name) and os.path.isfile(os.path.join(root,name))]
+
 @app.get('/api/admin/media/{filename}')
 def download_media(filename:str,user:Principal=Depends(current_admin),s:Session=Depends(db)):
     require_permission(user,'media:read')
@@ -1598,14 +2175,38 @@ def upload_media(request:Request,file:UploadFile=File(...),user:Principal=Depend
     with open(path,'xb') as f: f.write(data)
     audit(s,audit_actor(user.account_id),'upload','media',name); return {'filename':name,'stored':True,'note':'Serve uploads through an authenticated/static media service; do not execute uploaded files.'}
 
+@app.delete('/api/admin/media/{filename}')
+def delete_media(filename:str,request:Request,user:Principal=Depends(current_admin),s:Session=Depends(db)):
+    require_permission(user,'media:delete'); csrf(request)
+    root=media_root(); path=os.path.realpath(os.path.join(root,filename))
+    if not re.fullmatch(r'[0-9a-f]{32}\.(png|jpg|webp)',filename) or os.path.dirname(path)!=root or not os.path.isfile(path):
+        raise HTTPException(404,'Media not found')
+    trash=os.path.join(root,'.recycle')
+    os.makedirs(trash,mode=0o750,exist_ok=True)
+    trash_path=os.path.join(trash,filename)
+    if os.path.exists(trash_path): raise HTTPException(409,'This media item is already in the recycle bin')
+    actor=audit_actor(user.account_id)
+    os.replace(path,trash_path)
+    try:
+        recycle_item(s,'media',filename,filename,actor,{'filename':filename})
+        audit(s,actor,'delete','media',filename,role=user.role,page='/admin/media',commit=False)
+        s.commit()
+    except Exception:
+        s.rollback()
+        if os.path.isfile(trash_path): os.replace(trash_path,path)
+        raise
+    return {'deleted':True,'recoverable':True,'filename':filename}
+
 @app.get('/api/public/media/{filename}')
 def public_content_media(filename:str,s:Session=Depends(db)):
     media_types={'png':'image/png','jpg':'image/jpeg','webp':'image/webp'}
     match=re.fullmatch(r'([0-9a-f]{32})\.(png|jpg|webp)',filename)
     if not match: raise HTTPException(404,'Media not found')
     reference=f'/api/public/media/{filename}'
-    referenced=s.scalar(select(Record.id).where(Record.kind.in_(['event','project','team','content']),Record.status.in_(['published','completed']),Record.payload['image'].as_string()==reference).limit(1))
-    if referenced is None:
+    referenced=s.scalar(select(Record.id).where(Record.kind.in_(['event','project','team','content']),Record.status.in_(['published','completed']),Record.deleted_at.is_(None),Record.payload['image'].as_string()==reference).limit(1))
+    settings=s.get(SiteSettings,1)
+    site_reference=site_content_references_media(site_content_values(settings),reference)
+    if referenced is None and not site_reference:
         raise HTTPException(404,'Media not found')
     root=media_root(); path=os.path.realpath(os.path.join(root,filename))
     if os.path.dirname(path)!=root or not os.path.isfile(path): raise HTTPException(404,'Media not found')
@@ -1626,6 +2227,24 @@ def admin_preview_page(page:str,user:Principal=Depends(current_admin)):
     content=content[:insertion]+b'<base href="/">'+content[insertion:]
     return Response(content=content,media_type='text/html',headers={'Cache-Control':'private, no-store'})
 
+def page_view_identity(request,s):
+    token=request.cookies.get('itclub_admin')
+    if not token: return 'anonymous','anonymous'
+    try: data=signer.loads(token,max_age=60*60*8)
+    except (BadSignature,SignatureExpired): return 'anonymous','anonymous'
+    digest=hashlib.sha256(token.encode()).hexdigest()
+    row=s.scalar(select(AdminSession).where(AdminSession.token_hash==digest,AdminSession.revoked==False))
+    if not row or row.expires_at.replace(tzinfo=timezone.utc)<datetime.now(timezone.utc): return 'anonymous','anonymous'
+    username=data.get('user')
+    if not isinstance(username,str): return 'anonymous','anonymous'
+    if hmac.compare_digest(username.encode('utf-8'),ADMIN_USER.encode('utf-8')) and row.account_id is None:
+        return 'super_admin','super_admin'
+    account_id=data.get('account_id')
+    if not isinstance(account_id,int) or row.account_id!=account_id: return 'anonymous','anonymous'
+    account=s.get(RbacAccount,account_id)
+    if not account or not account.active or account.deleted_at is not None or account.username!=username: return 'anonymous','anonymous'
+    return f'account:{account.id}',account.role
+
 @app.middleware('http')
 async def request_observability(request:Request,call_next):
     request_id=uuid4().hex
@@ -1644,6 +2263,17 @@ async def request_observability(request:Request,call_next):
         if not isinstance(route,str) or len(route)>256: route='/unmatched'
         duration=time.perf_counter()-started
         record_http_request(request.method,route,response.status_code,duration)
+        content_type=response.headers.get('content-type','').lower()
+        page=request.url.path
+        if (request.method=='GET' and response.status_code<400 and content_type.startswith('text/html')
+                and not page.startswith('/api/') and len(page)<=256):
+            with SessionLocal() as audit_session:
+                try:
+                    actor,role=page_view_identity(request,audit_session)
+                    audit(audit_session,actor,'page_view','page',page,role=role,page=page)
+                except Exception:
+                    audit_session.rollback()
+                    log_event('page_view_audit_error',logging.ERROR)
         response.headers['X-Request-ID']=request_id
         return response
     finally:

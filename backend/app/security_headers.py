@@ -56,6 +56,7 @@ def legacy_content_security_policy(content, sandbox_runner=False, websocket_sour
         script_sources.append("'unsafe-eval'")
     elif monaco_editor:
         script_sources.append("'unsafe-eval'")
+        script_sources.append("blob:")
         script_sources.extend(_content_hashes(_INLINE_SCRIPT, content))
     else:
         script_sources.append("https://cdn.jsdelivr.net")
@@ -78,6 +79,8 @@ def legacy_content_security_policy(content, sandbox_runner=False, websocket_sour
                 f"{base_origin}/assets/vendor/pyodide/",
                 f"{base_origin}/assets/vendor/sqljs/",
                 f"{base_origin}/api/public/site-settings",
+                f"{base_origin}/api/local/code-lab/status",
+                *websocket_sources,
             ]
         except (TypeError, ValueError):
             connect_sources = ["'none'"]

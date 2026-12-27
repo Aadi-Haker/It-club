@@ -75,20 +75,20 @@ class TestStaticSiteRouting:
         status, _, admin = self.get("/admin/")
         assert status == 200
         assert b"Admin Console" in admin
-        assert b"Super Admin ID" in admin
+        assert b"Super Admin or Admin ID" in admin
         assert b'name="username"' in admin
         assert b'value="001"' not in admin
         assert b'name="password"' in admin
         assert b'type="password"' in admin
         assert b'id="loginError"' in admin
-        assert b'id="accessLink"' in admin
 
         status, _, account_access = self.get("/admin/access.html")
-        assert status == 200 and b"Users &amp; Roles" in account_access
-        assert b"createAccountForm" in account_access and b"auditList" in account_access
+        assert status == 200 and b"Users moved into the Control Center" in account_access
+        assert b'href="index.html#users"' in account_access
 
         status, _, member_workspace = self.get("/admin/member.html")
-        assert status == 200 and b"Published website items" in member_workspace
+        assert status == 200 and b"Workspace moved into the Control Center" in member_workspace
+        assert b"location.replace('index.html')" in member_workspace
         assert self.get("/admin/rbac.js")[0] == 200
         assert self.get("/admin/access.js")[0] == 200
         assert self.get("/admin/member.js")[0] == 200
@@ -116,6 +116,13 @@ class TestStaticSiteRouting:
     def test_terminal_page_is_removed_and_not_served(self):
         assert not (PROJECT_ROOT / "terminal.html").exists()
         assert self.get("/terminal.html")[0] == 404
+
+    def test_browser_terminal_simulation_script_is_served(self):
+        status, content_type, script = self.get("/ghost-terminal.js")
+        assert status == 200
+        assert content_type == "text/javascript"
+        assert b"requestAnimationFrame" in script
+        assert b"requestFullscreen" in script
 
     def test_missing_asset_is_not_misserved_as_html(self):
         status, _, _ = self.get("/missing-styles.css")

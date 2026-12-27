@@ -15,9 +15,29 @@ $markerDirectory = Join-Path $backendRoot '.local-servers'
 $portWasExplicit = $PSBoundParameters.ContainsKey('Port')
 $requestedPort = if ($portWasExplicit) { $Port } else { 18001 }
 
+function Show-ExecutionRuntimeStatus {
+    $dockerCommand = Get-Command docker -ErrorAction SilentlyContinue
+    if (-not $dockerCommand) {
+        Write-Warning 'Docker CLI is not installed. Install Docker Desktop for Windows from https://docs.docker.com/desktop/setup/install/windows-install/, enable the WSL 2 backend, launch Docker Desktop, wait for "Engine running", then rerun this start script.'
+        return
+    }
+
+    try {
+        $dockerVersion = & $dockerCommand.Source info --format '{{.ServerVersion}}'
+        if ($LASTEXITCODE -eq 0) {
+            Write-Host "Docker Engine $dockerVersion is available. The Code Lab checks its pinned images and smoke tests before enabling each runtime."
+            return
+        }
+    }
+    catch { }
+
+    Write-Warning 'Docker CLI is installed but its engine is not running. Open Docker Desktop from the Windows Start menu, start the Linux-container engine if prompted, wait for "Engine running", verify with docker info, then rerun this start script. No images are downloaded automatically.'
+}
+
 function Open-LocalHomepage {
     param([int]$Port)
 
+    Show-ExecutionRuntimeStatus
     $homepageUrl = "http://127.0.0.1:$Port/"
     try {
         Start-Process -FilePath $homepageUrl -ErrorAction Stop | Out-Null

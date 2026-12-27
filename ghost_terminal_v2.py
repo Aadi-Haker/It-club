@@ -22,16 +22,17 @@ RATE = 22050
 
 
 # ---------------- speech (voice without browser) ----------------
-def speak(text):
+def speak(text, slow=False):
     """Non-blocking system text-to-speech (Windows SAPI / macOS say / Linux espeak)."""
     def _run():
         try:
             if sys.platform.startswith("win"):
                 safe = text.replace("'", "''")
+                rate = -4 if slow else -1
                 cmd = (
                     "Add-Type -AssemblyName System.Speech; "
                     "$s = New-Object System.Speech.Synthesis.SpeechSynthesizer; "
-                    "$s.Rate = -1; "
+                    f"$s.Rate = {rate}; "
                     f"$s.Speak('{safe}');"
                 )
                 subprocess.Popen(
@@ -39,9 +40,11 @@ def speak(text):
                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                 )
             elif sys.platform == "darwin" and shutil.which("say"):
-                subprocess.Popen(["say", text], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                command = ["say", "-r", "110", text] if slow else ["say", text]
+                subprocess.Popen(command, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             elif shutil.which("espeak"):
-                subprocess.Popen(["espeak", "-s", "145", text], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                speed = "105" if slow else "145"
+                subprocess.Popen(["espeak", "-s", speed, text], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         except OSError:
             pass
 
@@ -218,6 +221,7 @@ class HackerGUI:
 
         root.focus_force()
         self.sound.play("boot", important=True)
+        root.after(500, lambda: self.say("Welcome back... hacker.", slow=True))
         self.type_loop()
         self.matrix_loop()
         self.radar_loop()
@@ -360,9 +364,9 @@ class HackerGUI:
         self.overlay = frame
         return frame, lbl, color
 
-    def say(self, text):
+    def say(self, text, slow=False):
         if not self.sound.muted:
-            speak(text)
+            speak(text, slow=slow)
 
     def open_screen(self, n):
         self.sound.play("beep", important=True)

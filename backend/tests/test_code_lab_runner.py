@@ -6,7 +6,7 @@ RUNNER_SOURCE = (PROJECT_ROOT / "code-lab-legacy.js").read_text(encoding="utf-8"
 WORKER_SOURCE = (PROJECT_ROOT / "code-lab-worker.js").read_text(encoding="utf-8")
 PROGRAMS_SOURCE = (PROJECT_ROOT / "programs.html").read_text(encoding="utf-8")
 EDITOR_STYLES = (PROJECT_ROOT / "styles.css").read_text(encoding="utf-8")
-DOCKERFILE_SOURCE = (PROJECT_ROOT / "backend/Dockerfile").read_text(encoding="utf-8")
+EXECUTION_SOURCE = (PROJECT_ROOT / "backend/app/code_lab_execution.py").read_text(encoding="utf-8")
 SECURITY_HEADERS = (PROJECT_ROOT / "backend/app/security_headers.py").read_text(encoding="utf-8")
 
 
@@ -40,27 +40,39 @@ def test_runner_bounds_local_payloads_and_marks_truncated_output():
     assert "OUTPUT_TRUNCATION_NOTICE" in RUNNER_SOURCE
 
 
-def test_remote_only_languages_are_unavailable_and_no_compiler_requests_remain():
-    assert 'const localLanguages = new Set(["Python", "JavaScript", "HTML", "SQL", "TypeScript"])' in RUNNER_SOURCE
+def test_container_languages_require_verified_local_docker_runtimes():
+    assert 'const localLanguages = new Set(["Python", "JavaScript", "HTML", "SQL"])' in RUNNER_SOURCE
+    assert 'const containerLanguages = new Set(["Java", "C", "C++", "C#", "PHP", "Swift", "Kotlin", "TypeScript", "Go", "Rust", "Scala", "Dart", "R", "Ruby"])' in RUNNER_SOURCE
+    assert "verifiedContainerLanguages.has(language)" in RUNNER_SOURCE
+    assert 'fetch("/api/local/code-lab/status"' in RUNNER_SOURCE
+    assert 'new WebSocket(endpoint)' in RUNNER_SOURCE
+    assert "100_000" in RUNNER_SOURCE
     assert 'card.classList.add("language-unavailable")' in RUNNER_SOURCE
     assert "Unavailable: no local runtime" in RUNNER_SOURCE
     assert 'privacyNoticeTemplate.content.textContent.trim()' in RUNNER_SOURCE
-    assert "Remote compilers are unavailable" in PROGRAMS_SOURCE
     assert "runRemoteCompiler" not in RUNNER_SOURCE
     assert "runWandbox" not in RUNNER_SOURCE
     assert "https://emkc.org" not in RUNNER_SOURCE
     assert "https://wandbox.org" not in RUNNER_SOURCE
-    assert 'frame.sandbox = ""' in RUNNER_SOURCE
+    assert 'frame.sandbox = "allow-scripts"' in RUNNER_SOURCE
+    assert 'previewDocument.createElement("meta")' in RUNNER_SOURCE
+    assert "connect-src 'none'" in RUNNER_SOURCE
+    assert "form-action 'none'" in RUNNER_SOURCE
+    assert "Remote compilers are unavailable" in PROGRAMS_SOURCE
+    assert 'f"{base_origin}/api/local/code-lab/status"' in SECURITY_HEADERS
+    assert '"denoland/deno:2.2.3"' in EXECUTION_SOURCE
+    assert "await Deno.stdin.read(buffer)" in RUNNER_SOURCE
+    assert "typescriptBaseUrl" not in RUNNER_SOURCE
+    assert "runTypeScript" not in WORKER_SOURCE
     assert 'new URL("sql-wasm.js", data.sqljsBaseUrl)' in WORKER_SOURCE
     assert "new SQL.Database()" in WORKER_SOURCE
-    assert 'new URL("typescript.js", data.typescriptBaseUrl)' in WORKER_SOURCE
-    assert "compiler.transpileModule(data.code" in WORKER_SOURCE
+    assert 'database.create_function("input"' in WORKER_SOURCE
     assert 'fetch("/code-lab-worker.js?v=worker-2"' in RUNNER_SOURCE
-    assert "'typescript@5.9.3'" in DOCKERFILE_SOURCE
-    assert "/vendor/node_modules/typescript/lib/typescript.js" in DOCKERFILE_SOURCE
     assert 'new Worker(workerUrl' in RUNNER_SOURCE
     assert "https://emkc.org" not in SECURITY_HEADERS
     assert "https://wandbox.org" not in SECURITY_HEADERS
+    assert 'script_sources.append("blob:")' in SECURITY_HEADERS
+    assert "*websocket_sources" in SECURITY_HEADERS
     assert "https://cdn.jsdelivr.net" in SECURITY_HEADERS
 
 
