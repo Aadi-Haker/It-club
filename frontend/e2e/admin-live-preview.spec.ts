@@ -1,7 +1,7 @@
 import { expect, test, type Page, type Route } from "@playwright/test";
 import { readFile } from "node:fs/promises";
 
-type ContentKind = "event" | "project" | "team" | "content";
+type ContentKind = "event" | "team" | "content";
 type PreviewRecord = {
   id: number;
   reference: string;
@@ -32,7 +32,6 @@ const cases: Array<{
   previewSelector: string;
 }> = [
   { resource: "Events", kind: "event", page: "events.html", title: "Workshop Before", fieldLabel: "Description", oldValue: "Old event copy", newValue: "New event copy", previewSelector: "#eventsGrid .event-card" },
-  { resource: "Projects", kind: "project", page: "projects.html", title: "Project Before", fieldLabel: "Summary", oldValue: "Old project summary", newValue: "New project summary", previewSelector: "#publishedProjectsGrid .project-card" },
   { resource: "Team members", kind: "team", page: "team.html", title: "Member Before", fieldLabel: "Biography", oldValue: "Old team biography", newValue: "New team biography", previewSelector: "#fullTeamGrid .team-card" },
   { resource: "Website content", kind: "content", page: "index.html", title: "Homepage Before", fieldLabel: "Summary", oldValue: "Old homepage summary", newValue: "New homepage summary", previewSelector: ".hero" },
 ];
@@ -41,7 +40,6 @@ function publicItems(records: PreviewRecord[], kind: ContentKind) {
   return records.filter((record) => record.status === "published" || (kind === "event" && record.status === "completed")).map((record) => {
     const data = record.data;
     if (kind === "event") return { id: record.reference, title: record.name, description: textValue(data, "description") || textValue(data, "summary"), date: textValue(data, "date"), location: textValue(data, "location"), status: record.status, registration_open: data.registration_open === true, image: textValue(data, "image"), order: orderValue(data) };
-    if (kind === "project") return { id: record.reference, title: record.name, image: textValue(data, "image"), order: orderValue(data), summary: textValue(data, "summary"), description: textValue(data, "description"), category: textValue(data, "category"), url: textValue(data, "url") };
     if (kind === "team") return { id: record.reference, title: record.name, image: textValue(data, "image"), order: orderValue(data), role: textValue(data, "role"), bio: textValue(data, "bio"), group: textValue(data, "group") };
     return { title: textValue(data, "title") || record.name, summary: textValue(data, "summary") };
   });
@@ -57,20 +55,17 @@ async function installMocks(page: Page, item: (typeof cases)[number]) {
     created_at: "2026-01-01T00:00:00+00:00",
     data: item.kind === "event"
       ? { description: item.oldValue, date: "2027-01-18", location: "Main Hall", registration_open: true, order: 1 }
-      : item.kind === "project"
-        ? { summary: item.oldValue, description: "Project details", category: "Web", order: 1 }
-        : item.kind === "team"
-          ? { role: "Developer", bio: item.oldValue, group: "BOD", order: 1 }
-          : { slug: "home", title: item.title, summary: item.oldValue },
+      : item.kind === "team"
+        ? { role: "Developer", bio: item.oldValue, group: "BOD", order: 1 }
+        : { slug: "home", title: item.title, summary: item.oldValue },
   };
   const records = [record];
 
   await page.route("**/api/auth/me", (route) => route.fulfill({ json: { username: "super-admin", authenticated: true, role: "super_admin", is_super_admin: true, acting_as: null, permissions: [] } }));
-  await page.route("**/api/admin/overview", (route) => route.fulfill({ json: { counts: { event: 1, project: 1, team: 1, content: 1 }, recent: [] } }));
+  await page.route("**/api/admin/overview", (route) => route.fulfill({ json: { counts: { event: 1, team: 1, content: 1 }, recent: [] } }));
   await page.route("**/api/public/site-settings", (route) => route.fulfill({ json: {} }));
   await page.route("**/api/admin/media", (route) => route.fulfill({ json: { filename: `${"a".repeat(32)}.png`, stored: true } }));
   await page.route("**/api/public/events*", (route) => route.fulfill({ json: item.kind === "event" ? publicItems(records, item.kind) : [] }));
-  await page.route("**/api/public/projects*", (route) => route.fulfill({ json: item.kind === "project" ? publicItems(records, item.kind) : [] }));
   await page.route("**/api/public/team*", (route) => route.fulfill({ json: item.kind === "team" ? publicItems(records, item.kind) : [] }));
   await page.route("**/api/public/content/home", (route) => {
     if (item.kind !== "content") return route.fulfill({ status: 404, json: { detail: "Content not found" } });
@@ -97,7 +92,7 @@ async function installMocks(page: Page, item: (typeof cases)[number]) {
   });
   await page.route("**/admin/preview/*.html*", async (route) => {
     const path = new URL(route.request().url()).pathname.split("/").at(-1) || "index.html";
-    if (!["index.html", "events.html", "projects.html", "team.html"].includes(path)) return route.fulfill({ status: 404 });
+    if (!["index.html", "events.html", "team.html"].includes(path)) return route.fulfill({ status: 404 });
     const body = (await readFile(new URL(`../../${path}`, import.meta.url), "utf8")).replace("<head>", '<head><base href="/">');
     await route.fulfill({ status: 200, contentType: "text/html", body });
   });
@@ -112,7 +107,7 @@ for (const item of cases) {
     await expect(page.locator("#heading")).toHaveText("Executive overview");
     await expect(page.locator(".admin-preview-panel")).toBeVisible();
     await page.locator("#nav").getByRole("button", { name: item.resource, exact: true }).click({ noWaitAfter: true });
-    await expect(page.locator("#heading")).toHaveText(item.resource === "Events" ? "Events" : item.resource === "Projects" ? "Projects" : item.resource === "Team members" ? "Team members" : "Website content");
+    await expect(page.locator("#heading")).toHaveText(item.resource === "Events" ? "Events" : item.resource === "Team members" ? "Team members" : "Website content");
     const row = page.locator("#content tbody tr").filter({ hasText: item.title });
     await expect(row.getByRole("button", { name: "Edit" })).toBeVisible();
     await row.getByRole("button", { name: "Edit" }).click();
@@ -128,7 +123,7 @@ for (const item of cases) {
     }
     await expect(frame.locator(item.previewSelector).filter({ hasText: `${item.title} Updated` })).toContainText(item.newValue);
     expect(state.getRecord().name).toBe(item.title);
-    expect(state.getRecord().data[item.kind === "event" ? "description" : item.kind === "project" ? "summary" : item.kind === "team" ? "bio" : "summary"]).toBe(item.oldValue);
+    expect(state.getRecord().data[item.kind === "event" ? "description" : item.kind === "team" ? "bio" : "summary"]).toBe(item.oldValue);
 
     await page.getByRole("button", { name: "Discard changes" }).click();
     await expect(frame.locator(item.previewSelector).filter({ hasText: item.title })).toContainText(item.oldValue);
@@ -144,7 +139,7 @@ for (const item of cases) {
     await expect(page.locator(".admin-preview-status")).toContainText("Published. The public page now uses the saved content.");
     await expect(frame.locator(item.previewSelector).filter({ hasText: `${item.title} Published` })).toContainText(`Published ${item.newValue}`);
     expect(state.getRecord().name).toBe(`${item.title} Published`);
-    expect(state.getRecord().data[item.kind === "event" ? "description" : item.kind === "project" ? "summary" : item.kind === "team" ? "bio" : "summary"]).toBe(`Published ${item.newValue}`);
+    expect(state.getRecord().data[item.kind === "event" ? "description" : item.kind === "team" ? "bio" : "summary"]).toBe(`Published ${item.newValue}`);
   });
 }
 
@@ -196,7 +191,7 @@ test("Super Admin image files preview locally and upload only on Publish", async
 });
 
 async function installSiteSettingsMocks(page: Page) {
-  await installMocks(page, cases[3]);
+  await installMocks(page, cases[2]);
   const state = { facebook_url: "https://facebook.com/itclub", instagram_url: "", discord_url: "", newsletter_url: "" };
   await page.route("**/api/super-admin/site-settings", async (route) => {
     if (route.request().method() === "PUT") Object.assign(state, route.request().postDataJSON());

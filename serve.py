@@ -41,7 +41,7 @@ STATIC_ASSET_SUFFIXES = {
 }
 PUBLIC_SITE_FILES = {
     "404.html", "500.html", "code-lab-legacy.js", "community.html", "code-runner.html", "code-runner.js", "events.html", "gallery.css", "gallery.html", "gallery.js",
-    "footer.css", "footer.js", "index.html", "join.html", "programs.html", "projects.html", "results.html", "script.js", "site-content.js", "sitemap.xml",
+    "footer.css", "footer.js", "index.html", "join.html", "programs.html", "results.html", "script.js", "site-content.js", "sitemap.xml",
     "styles.css", "team.html",
 }
 PUBLIC_SITE_FILES.add("code-lab-worker.js")
@@ -66,7 +66,7 @@ MONACO_ASSET_PREFIX = "/assets/vendor/monaco/vs/"
 PYODIDE_ASSET_PREFIX = "/assets/vendor/pyodide/"
 SQLJS_ASSET_PREFIX = "/assets/vendor/sqljs/"
 CODE_LAB_VENDOR_SUFFIXES = {".css", ".data", ".gif", ".js", ".json", ".mjs", ".png", ".svg", ".ttf", ".wasm", ".webp", ".woff", ".woff2", ".zip"}
-SITEMAP_PATHS = ("/", "/events.html", "/projects.html", "/programs.html", "/team.html", "/results.html", "/community.html", "/join.html", "/gallery.html")
+SITEMAP_PATHS = ("/", "/events.html", "/programs.html", "/team.html", "/results.html", "/community.html", "/join.html", "/gallery.html")
 
 
 def build_sitemap(base_url):

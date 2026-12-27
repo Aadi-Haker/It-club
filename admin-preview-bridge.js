@@ -115,47 +115,6 @@
     return article;
   }
 
-  function makeProject(record) {
-    const data = record.data;
-    const card = document.createElement("article");
-    card.className = "project-card admin-preview-highlight";
-    card.dataset.adminPreviewRecord = record.id;
-    card.dataset.order = String(Number.isInteger(data.order) ? data.order : 0);
-    const image = makeImage(data.image, "", "published-project-image");
-    if (image) card.append(image);
-    const meta = makeMeta("Draft preview");
-    const category = safeText(data.category, 80);
-    if (category) meta.firstElementChild.textContent = category;
-    card.append(meta);
-    const title = document.createElement("h3");
-    title.textContent = safeText(record.name, 160);
-    card.append(title);
-    const summary = safeText(data.summary, 2000);
-    if (summary) {
-      const paragraph = document.createElement("p");
-      paragraph.className = "project-summary";
-      paragraph.textContent = summary;
-      card.append(paragraph);
-    }
-    const description = safeText(data.description, 2000);
-    if (description && description !== summary) {
-      const paragraph = document.createElement("p");
-      paragraph.className = "project-description";
-      paragraph.textContent = description;
-      card.append(paragraph);
-    }
-    const linkValue = safeLink(data.url || data.link);
-    if (linkValue) {
-      const link = document.createElement("a");
-      link.className = "btn btn-dark btn-sm";
-      link.href = linkValue;
-      link.target = "_blank";
-      link.rel = "noopener noreferrer";
-      link.textContent = "View project";
-      card.append(link);
-    }
-    return card;
-  }
 
   function makeTeamMember(record) {
     const data = record.data;
@@ -192,26 +151,6 @@
     return card;
   }
 
-  function ensurePublishedProjectsGrid() {
-    let section = document.getElementById("publishedProjectsSection");
-    if (section) return section.querySelector("#publishedProjectsGrid");
-    const main = document.querySelector("main");
-    if (!main) return null;
-    section = document.createElement("section");
-    section.className = "section container";
-    section.id = "publishedProjectsSection";
-    const header = document.createElement("div");
-    header.className = "section-header";
-    const heading = document.createElement("h2");
-    heading.textContent = "Published Club Projects";
-    header.append(heading);
-    const grid = document.createElement("div");
-    grid.className = "cards-grid";
-    grid.id = "publishedProjectsGrid";
-    section.append(header, grid);
-    main.append(section);
-    return grid;
-  }
 
   function insertOrdered(grid, card) {
     const order = Number(card.dataset.order || 0);
@@ -303,18 +242,6 @@
       card.scrollIntoView({ block: "center", behavior: "auto" });
       return;
     }
-    if (message.kind === "project") {
-      const grid = ensurePublishedProjectsGrid();
-      if (!grid) return;
-      grid.closest("#publishedProjectsSection")?.removeAttribute("hidden");
-      const card = makeProject(record);
-      document.querySelector(`[data-site-record-id="${CSS.escape(id)}"]`)?.remove();
-      document.querySelector(`[data-admin-preview-record="${CSS.escape(id)}"]`)?.remove();
-      insertOrdered(grid, card);
-      highlight([card]);
-      card.scrollIntoView({ block: "center", behavior: "auto" });
-      return;
-    }
     if (message.kind === "team") {
       const grid = document.getElementById("fullTeamGrid");
       if (!grid) return;
@@ -351,7 +278,7 @@
     if (data.kind === "theme") return data.action === "theme";
     if (data.kind === "site-settings") return data.settings && typeof data.settings === "object";
     if (data.kind === "site-content") return data.content && typeof data.content === "object" && !Array.isArray(data.content);
-    if (!data.record || typeof data.record !== "object" || !["event", "project", "team", "content"].includes(data.kind)) return false;
+    if (!data.record || typeof data.record !== "object" || !["event", "team", "content"].includes(data.kind)) return false;
     if (typeof data.record.id !== "string" || !/^[A-Za-z0-9_-]{1,80}$/.test(data.record.id)) return false;
     if (typeof data.record.status !== "string" || !data.record.data || typeof data.record.data !== "object" || Array.isArray(data.record.data)) return false;
     return typeof data.record.name === "string" && data.record.name.length <= 160;

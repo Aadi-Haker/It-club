@@ -1,7 +1,7 @@
 const localApiBase=['localhost','127.0.0.1'].includes(location.hostname.toLowerCase())?`${location.protocol}//${location.hostname}:${['3000','8080'].includes(location.port)?'18001':(location.port||'18001')}`:'';
 const configuredApiBase=typeof window.ITCLUB_API_BASE==='string'?window.ITCLUB_API_BASE:localApiBase;
 const API=configuredApiBase.replace(/\/+$/,'');
-const apiKindByResource=Object.freeze({memberships:'membership',registrations:'registration',events:'event',projects:'project',team:'team',contact:'contact',content:'content'});
+const apiKindByResource=Object.freeze({memberships:'membership',registrations:'registration',events:'event',team:'team',contact:'contact',content:'content'});
 
 function csrf(){return document.cookie.split('; ').find(cookie=>cookie.startsWith('itclub_csrf='))?.split('=').slice(1).join('=')||'';}
 function escapeHtml(value){return String(value??'').replace(/[&<>"']/g,character=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[character]));}

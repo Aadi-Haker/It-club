@@ -55,6 +55,23 @@ def test_api_root_serves_the_canonical_homepage():
     assert response.headers['content-type'].startswith('text/html')
     assert response.content==(PROJECT_ROOT/'index.html').read_bytes()
 
+def test_projects_page_and_api_resources_are_retired():
+    with TestClient(app) as admin:
+        assert login_with(admin,'admin','test-password-that-is-long-enough').status_code==200
+        headers=csrf_headers(admin)
+        assert admin.get('/projects.html').status_code==404
+        assert admin.get('/api/public/projects').status_code==404
+        assert admin.get('/api/admin/records/project').status_code==404
+        assert admin.get('/api/admin/export/project').status_code==404
+        assert admin.post('/api/admin/records/project',json={'title':'Retired project','data':{}},headers=headers).status_code==403
+        sitemap=admin.get('/sitemap.xml')
+        assert sitemap.status_code==200 and b'/projects.html' not in sitemap.content
+
+        content=admin.get('/api/public/site-content')
+        assert content.status_code==200
+        assert all(item['label'].casefold()!='projects' for item in content.json()['navigation'])
+        assert 'projects' not in content.json()['pages']
+
 def test_homepage_loads_safe_browser_terminal_simulation():
     response=client.get('/')
 
@@ -240,10 +257,16 @@ def test_public_submission_honeypot_rejects_without_persisting():
         'data':{'phone':'+977 9812345678','class':'Bachelor','section':'A','stream':'Science',
                 'interest':'Web Development','motivation':'I want to learn and build with the club.'},
     })
+    contact_response=client.post('/api/public/contacts',json={
+        'name':'Bot Contact','email':'bot-contact@example.com','website':'https://spam.example',
+        'data':{'subject':'Unwanted message','message':'This message should be rejected.'},
+    })
 
     assert response.status_code==400
+    assert contact_response.status_code==400
     with SessionLocal() as session:
         assert session.scalar(select(Record).where(Record.email=='bot@example.com')) is None
+        assert session.scalar(select(Record).where(Record.email=='bot-contact@example.com')) is None
 
 def test_unknown_html_page_returns_the_custom_404_instead_of_the_homepage():
     response=client.get('/not-a-real-page',headers={'Accept':'text/html'})
@@ -267,6 +290,40 @@ def create_selection_record(name, email, class_name, section, status):
 
 def check_selection(reference):
     return client.post('/api/public/selection-check',json={'reference':reference})
+
+def check_selection_by_name(name):
+    return client.post('/api/public/selection-check-by-name',json={'name':name})
+
+@pytest.mark.parametrize(('status','expected_result','expected_message'), [
+    ('selected','selected','You are selected for the IT Club. Congratulations!'),
+    ('not_selected','not_selected','You are not selected for the IT Club at this time.'),
+    ('new','pending','Your selection result has not been published yet. Please check back later.'),
+])
+def test_name_selection_checker_reports_the_exact_application_outcome(status,expected_result,expected_message):
+    name=f'Alex {status} Example'
+    create_selection_record(name,f'name-check-{status}@example.com','Class 12','A',status)
+
+    response=check_selection_by_name(f'  {name.swapcase()}  ')
+
+    assert response.status_code==200
+    assert response.json()=={'result':expected_result,'message':expected_message}
+    assert response.headers['cache-control']=='private, no-store'
+
+def test_name_selection_checker_rejects_ambiguous_names_and_handles_missing_names():
+    create_selection_record('Jordan Example','name-check-jordan-one@example.com','Class 12','A','selected')
+    create_selection_record('Jordan Example','name-check-jordan-two@example.com','Class 12','B','not_selected')
+
+    ambiguous=check_selection_by_name('Jordan Example')
+    missing=check_selection_by_name('No Such Applicant')
+
+    assert ambiguous.status_code==409
+    assert ambiguous.json()=={'detail':'More than one application matches that name. Please contact the IT Club team to verify your result.'}
+    assert missing.status_code==200
+    assert missing.json()=={'result':'not_found','message':'No matching application was found. Check the spelling or contact the IT Club team.'}
+
+@pytest.mark.parametrize('name',['','  ','A'])
+def test_name_selection_checker_rejects_blank_or_too_short_names(name):
+    assert check_selection_by_name(name).status_code==422
 
 def test_selection_checker_matches_trimmed_case_insensitive_membership_data():
     reference=create_selection_record('  aLeX Student  ','selection-selected@example.com',' Grade 11 ',' A ','approved')
@@ -314,7 +371,6 @@ def test_admin_record_statuses_follow_per_kind_lifecycles():
         'registration':(['new','approved','rejected'],'reviewing'),
         'contact':(['new','read','replied'],'approved'),
         'event':(['draft','published','completed','cancelled'],'rejected'),
-        'project':(['draft','published','archived'],'cancelled'),
         'team':(['draft','published','archived'],'approved'),
         'content':(['draft','published','archived'],'replied'),
     }
@@ -719,44 +775,33 @@ def test_public_content_does_not_expose_unapproved_payload_fields():
     assert response.status_code==200
     assert response.json()=={'title':'Welcome','summary':'Public announcement'}
 
-def test_published_project_and_team_projections_exclude_drafts_and_private_fields():
+def test_published_team_projection_excludes_drafts_and_private_fields():
     with TestClient(app) as admin, TestClient(app) as anonymous:
         assert login_with(admin,'admin','test-password-that-is-long-enough').status_code==200
         headers=csrf_headers(admin)
-        project=admin.post('/api/admin/records/project',json={
-            'title':'Preview-safe project','status':'published',
-            'data':{'description':'Visible project copy','category':'Web','url':'https://example.org/project','image':'/assets/logo.png','order':4,'private_key':'never public'},
-        },headers=headers)
         draft_team=admin.post('/api/admin/records/team',json={
             'title':'Draft member','status':'draft','data':{'role':'Developer','bio':'Private until published','email':'private@example.org'},
         },headers=headers)
         team=admin.post('/api/admin/records/team',json={
             'title':'Published member','status':'published','data':{'role':'President','bio':'Public bio','group':'BOD','order':2,'email':'private@example.org'},
         },headers=headers)
-        assert project.status_code==200 and draft_team.status_code==200 and team.status_code==200
+        assert draft_team.status_code==200 and team.status_code==200
 
-        projects=anonymous.get('/api/public/projects')
         members=anonymous.get('/api/public/team')
-        assert projects.status_code==200
         assert members.status_code==200
-        public_project=next(item for item in projects.json() if item['id']==project.json()['reference'])
         public_member=next(item for item in members.json() if item['id']==team.json()['reference'])
-        assert public_project=={
-            'id':project.json()['reference'],'title':'Preview-safe project','image':'/assets/logo.png','order':4,
-            'description':'Visible project copy','category':'Web','url':'https://example.org/project',
-        }
         assert public_member=={
             'id':team.json()['reference'],'title':'Published member','image':'','order':2,
             'role':'President','bio':'Public bio','group':'BOD',
         }
         assert draft_team.json()['reference'] not in {item['id'] for item in members.json()}
-        assert all('email' not in item and 'private_key' not in item for item in [*projects.json(),*members.json()])
+        assert all('email' not in item and 'private_key' not in item for item in members.json())
 
 def test_admin_content_writes_validate_public_fields_and_allow_title_updates():
     with TestClient(app) as admin:
         assert login_with(admin,'admin','test-password-that-is-long-enough').status_code==200
         headers=csrf_headers(admin)
-        invalid_image=admin.post('/api/admin/records/project',json={
+        invalid_image=admin.post('/api/admin/records/event',json={
             'title':'Unsafe image','status':'draft','data':{'image':'javascript:alert(1)'},
         },headers=headers)
         invalid_order=admin.post('/api/admin/records/event',json={
@@ -797,7 +842,7 @@ def test_admin_preview_route_is_super_admin_only_and_public_routes_remain_unfram
         assert public.headers['x-frame-options']=='DENY'
         assert "frame-ancestors 'none'" in public.headers['content-security-policy']
 
-def test_uploaded_preview_media_is_public_only_after_a_published_record_references_it(tmp_path,monkeypatch):
+def test_uploaded_media_is_public_only_after_a_published_event_references_it(tmp_path,monkeypatch):
     monkeypatch.setenv('MEDIA_DIR',str(tmp_path))
     image=(PROJECT_ROOT/'assets/logo.png').read_bytes()
     with TestClient(app) as admin, TestClient(app) as anonymous:
@@ -806,14 +851,14 @@ def test_uploaded_preview_media_is_public_only_after_a_published_record_referenc
         upload=admin.post('/api/admin/media',files={'file':('club.png',image,'image/png')},headers=headers)
         assert upload.status_code==200
         image_path=f"/api/public/media/{upload.json()['filename']}"
-        project=admin.post('/api/admin/records/project',json={
-            'title':'Private image draft','status':'draft','data':{'image':image_path,'summary':'Not public yet'},
+        event=admin.post('/api/admin/records/event',json={
+            'title':'Private image draft','status':'draft','data':{'image':image_path,'description':'Not public yet'},
         },headers=headers)
-        assert project.status_code==200
+        assert event.status_code==200
         assert anonymous.get(image_path).status_code==404
-        assert project.json()['reference'] not in {item['id'] for item in anonymous.get('/api/public/projects').json()}
+        assert event.json()['reference'] not in {item['id'] for item in anonymous.get('/api/public/events').json()}
 
-        published=admin.patch(f"/api/admin/records/{project.json()['id']}",json={'status':'published'},headers=headers)
+        published=admin.patch(f"/api/admin/records/{event.json()['id']}",json={'status':'published'},headers=headers)
         assert published.status_code==200
         public_image=anonymous.get(image_path)
         assert public_image.status_code==200
@@ -944,7 +989,7 @@ def test_admin_overview_counts_use_one_grouped_query():
         finally:
             sqlalchemy_event.remove(engine,'before_cursor_execute',capture_count_query)
         assert response.status_code==200
-        assert set(response.json()['counts'])=={'membership','registration','contact','event','project','team','content'}
+        assert set(response.json()['counts'])=={'membership','registration','contact','event','team','content'}
         assert len(statements)==1 and 'group by' in statements[0], statements
 
 def test_admin_csv_export_remains_complete_beyond_page_size():
@@ -1882,7 +1927,7 @@ def test_recycle_bin_empty_requires_super_admin_and_typed_confirmation(monkeypat
     monkeypatch.setattr('app.main.rate_limiter',RateLimiter())
     with TestClient(app) as super_client:
         assert login_with(super_client,'admin','test-password-that-is-long-enough').status_code==200
-        created=super_client.post('/api/admin/records/project',json={'title':'Purge candidate','data':{}},headers=csrf_headers(super_client))
+        created=super_client.post('/api/admin/records/event',json={'title':'Purge candidate','data':{}},headers=csrf_headers(super_client))
         assert created.status_code==200
         record_id=created.json()['id']
         assert super_client.delete(f'/api/admin/records/{record_id}',headers=csrf_headers(super_client)).status_code==200
@@ -1930,8 +1975,8 @@ def test_media_delete_restore_moves_asset_to_private_recycle_storage(tmp_path,mo
         uploaded=super_client.post('/api/admin/media',files={'file':('club.png',image,'image/png')},headers=csrf_headers(super_client))
         assert uploaded.status_code==200
         filename=uploaded.json()['filename'];media_url=f'/api/public/media/{filename}'
-        project=super_client.post('/api/admin/records/project',json={'title':'Image fixture','data':{'summary':'Published','image':media_url}},headers=csrf_headers(super_client))
-        assert project.status_code==200
+        event=super_client.post('/api/admin/records/event',json={'title':'Image fixture','data':{'description':'Published','image':media_url}},headers=csrf_headers(super_client))
+        assert event.status_code==200
         assert anonymous_client.get(media_url).status_code==200
         removed=super_client.delete(f'/api/admin/media/{filename}',headers=csrf_headers(super_client))
         assert removed.status_code==200 and removed.json()['recoverable'] is True
@@ -2004,7 +2049,7 @@ def test_site_content_removals_are_soft_deleted_and_restorable(monkeypatch):
         original=copy.deepcopy(SITE_CONTENT_DEFAULTS)
         original['announcements']=[
             {'title':'First announcement','message':'First copy','href':'events.html','visible':True},
-            {'title':'Second announcement','message':'Second copy','href':'projects.html','visible':True},
+            {'title':'Second announcement','message':'Second copy','href':'gallery.html','visible':True},
         ]
         assert super_client.put('/api/super-admin/site-content',json={'content':original},headers=csrf_headers(super_client)).status_code==200
         edited=copy.deepcopy(original)
@@ -2026,7 +2071,7 @@ def test_record_content_versions_are_restorable_and_super_admin_only(monkeypatch
     monkeypatch.setattr('app.main.rate_limiter',RateLimiter())
     with TestClient(app) as super_client:
         assert login_with(super_client,'admin','test-password-that-is-long-enough').status_code==200
-        created=super_client.post('/api/admin/records/project',json={'title':'Version one','data':{'summary':'First'}},headers=csrf_headers(super_client))
+        created=super_client.post('/api/admin/records/event',json={'title':'Version one','data':{'summary':'First'}},headers=csrf_headers(super_client))
         assert created.status_code==200
         record=created.json()
         updated=super_client.patch(f"/api/admin/records/{record['id']}",json={'name':'Version two','data':{'summary':'Second'}},headers=csrf_headers(super_client))
@@ -2040,7 +2085,7 @@ def test_record_content_versions_are_restorable_and_super_admin_only(monkeypatch
             assert admin_client.get(f"/api/super-admin/content/record/{record['reference']}/versions").status_code==403
         restored=super_client.post(f"/api/super-admin/content/record/{record['reference']}/versions/1/restore",headers=csrf_headers(super_client))
         assert restored.status_code==200
-        row=next(row for row in super_client.get('/api/admin/records/project').json()['items'] if row['id']==record['id'])
+        row=next(row for row in super_client.get('/api/admin/records/event').json()['items'] if row['id']==record['id'])
         assert row['name']=='Version one' and row['data']=={'summary':'First'}
 
 def test_member_access_is_bounded_and_member_drafts_are_owner_scoped(monkeypatch):

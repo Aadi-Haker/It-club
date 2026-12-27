@@ -1,19 +1,17 @@
 (() => {
-  const editableResources = new Set(["events", "projects", "team", "content"]);
-  const kindByResource = { events: "event", projects: "project", team: "team", content: "content" };
+  const editableResources = new Set(["events", "team", "content"]);
+  const kindByResource = { events: "event", team: "team", content: "content" };
   const fieldsByKind = {
     event: ["description", "date", "location", "image", "registration_open", "order"],
-    project: ["summary", "description", "category", "image", "url", "order"],
     team: ["role", "bio", "group", "image", "order"],
     content: ["slug", "summary", "description", "announcement", "message", "image"],
   };
   const statusesByKind = {
     event: ["draft", "published", "completed", "cancelled"],
-    project: ["draft", "published", "archived"],
     team: ["draft", "published", "archived"],
     content: ["draft", "published", "archived"],
   };
-  const pagesByResource = { events: "events.html", projects: "projects.html", team: "team.html", content: "index.html", "site-settings": "index.html" };
+  const pagesByResource = { events: "events.html", team: "team.html", content: "index.html", "site-settings": "index.html" };
   const siteSettingKeys = ["facebook_url", "instagram_url", "discord_url", "newsletter_url"];
   const drafts = new Map();
   let principal = null;
@@ -364,11 +362,11 @@
     if (editorPanel.parentElement !== content) content.prepend(editorPanel);
     if (contentToolbar.parentElement !== content) content.prepend(contentToolbar);
     const heading = contentToolbar.querySelector("strong");
-    const labels = { events: "Event content", projects: "Project content", team: "Team content", content: "Homepage content" };
+    const labels = { events: "Event content", team: "Team content", content: "Homepage content" };
     const headingText = labels[resource] || "Website content";
     if (heading && heading.textContent !== headingText) heading.textContent = headingText;
     const newButton = contentToolbar.querySelector("[data-admin-new-record]");
-    const newButtonText = `+ New ${resource === "events" ? "event" : resource === "projects" ? "project" : resource === "team" ? "team member" : "homepage content"}`;
+    const newButtonText = `+ New ${resource === "events" ? "event" : resource === "team" ? "team member" : "homepage content"}`;
     if (newButton && newButton.textContent !== newButtonText) newButton.textContent = newButtonText;
 
     content.querySelectorAll("tbody tr").forEach((row) => {
@@ -426,7 +424,7 @@
   }
 
   function fieldLabel(key) {
-    return ({ title: "Name / title", slug: "Public page", summary: "Summary", description: "Description", date: "Date", location: "Location", role: "Role", bio: "Biography", group: "Team group", category: "Category", image: "Public image URL or /assets path", url: "Project URL", order: "Display order", registration_open: "Registration is open", announcement: "Announcement", message: "Message" })[key] || key;
+    return ({ title: "Name / title", slug: "Public page", summary: "Summary", description: "Description", date: "Date", location: "Location", role: "Role", bio: "Biography", group: "Team group", image: "Public image URL or /assets path", order: "Display order", registration_open: "Registration is open", announcement: "Announcement", message: "Message" })[key] || key;
   }
 
   function createEditorForm(draft) {
@@ -456,8 +454,6 @@
       } else if (key === "image") {
         editorForm.append(makeField({ label: fieldLabel(key), name: key, type: "url", value, maxLength: 2048 }));
         editorForm.append(makeField({ label: "Select an image to preview (not uploaded)", name: "image_file", type: "file", accept: "image/png,image/jpeg,image/webp" }));
-      } else if (key === "url") {
-        editorForm.append(makeField({ label: fieldLabel(key), name: key, type: "url", value, maxLength: 2048 }));
       } else {
         editorForm.append(makeField({ label: fieldLabel(key), name: key, value, maxLength: key === "description" || key === "bio" || key === "summary" || key === "announcement" || key === "message" ? 2000 : 160, rows: ["description", "bio", "summary", "announcement", "message"].includes(key) ? 3 : undefined, fullWidth: ["description", "bio", "summary", "announcement", "message"].includes(key) }));
       }

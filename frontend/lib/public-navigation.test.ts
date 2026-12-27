@@ -1,14 +1,16 @@
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 
 const root = new URL("../../", import.meta.url);
 const readProjectFile = (name: string) => readFileSync(new URL(name, root), "utf8");
 const publicScript = readProjectFile("script.js");
 const publicStyles = readProjectFile("styles.css");
+const siteContentScript = readProjectFile("site-content.js");
 const teamPage = readProjectFile("team.html");
 const homePage = readProjectFile("index.html");
 const communityPage = readProjectFile("community.html");
 const nextHeader = readProjectFile("frontend/components/site-header.tsx");
+const publicPages = ["index.html", "events.html", "gallery.html", "join.html", "results.html", "team.html"];
 
 describe("public navigation and team content", () => {
   it("corrects the legacy community logo path and uses the shared navigation labels", () => {
@@ -20,6 +22,17 @@ describe("public navigation and team content", () => {
     expect(publicScript).toContain("joinCta.textContent='Join Club'");
     expect(nextHeader).toContain('["About Us", "/index.html#about"]');
     expect(nextHeader).toContain('["Our Team", "/team.html"]');
+  });
+
+  it("removes Projects from public navigation", () => {
+    expect(existsSync(new URL("projects.html", root))).toBe(false);
+    for (const page of publicPages) {
+      expect(readProjectFile(page)).not.toMatch(/href=["'][^"']*projects\.html/i);
+    }
+    expect(nextHeader).not.toContain('["Projects", "/projects.html"]');
+    expect(publicScript).toContain("link.getAttribute('href')?.toLowerCase()==='projects.html'");
+    expect(publicScript).toContain("link.textContent.trim().toLowerCase()==='projects'");
+    expect(siteContentScript).toContain("!/^\\/?projects\\.html(?:#.*)?$/i.test(String(item.href||''))");
   });
 
   it("keeps navigation links neutral until hover, keyboard focus, or press", () => {
@@ -34,7 +47,6 @@ describe("public navigation and team content", () => {
       ["home", "#00ff66", "#007a31"],
       ["about", "#00e5ff", "#006c7a"],
       ["events", "#ffb000", "#8a5600"],
-      ["projects", "#ff2bd6", "#a1007f"],
       ["code-lab", "#b6ff00", "#547500"],
       ["team", "#9d6bff", "#5930a8"],
       ["results", "#ff3b5c", "#ba1237"],

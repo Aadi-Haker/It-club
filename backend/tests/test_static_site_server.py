@@ -101,10 +101,13 @@ class TestStaticSiteRouting:
         assert page != (PROJECT_ROOT / "index.html").read_bytes()
         assert b"<title>Results" in page
         assert b'id="selectionCheckForm"' in page
-        assert b'name="reference"' in page
+        assert b'name="name"' in page
+        assert b'id="selectionResultCard"' in page
+        assert b'assets/logo.png' in page
+        assert b'name="reference"' not in page
         assert b'name="class_name"' not in page
         assert b'name="section"' not in page
-        assert b"Check Result" in page
+        assert b"Search Result" in page
         assert b"Verified results" in page
         assert b"No verified results yet" in page
 
@@ -173,10 +176,14 @@ class TestStaticSiteRouting:
         assert status == 200
         assert b"footer.js" in shared_script
 
-        for page in ("index.html", "community.html", "events.html", "join.html", "programs.html", "projects.html", "results.html", "team.html"):
+        for page in ("index.html", "community.html", "events.html", "join.html", "programs.html", "results.html", "team.html"):
             status, _, body = self.get(f"/{page}")
             assert status == 200
             assert b"script.js" in body
+        assert self.get("/projects.html")[0] == 404
+        sitemap_status, _, sitemap = self.get("/sitemap.xml")
+        assert sitemap_status == 200
+        assert b"/projects.html" not in sitemap
 
     def test_legacy_code_lab_terminal_and_monaco_assets_are_local_and_scoped(self):
         for path, marker in (
@@ -225,7 +232,8 @@ class TestStaticSiteRouting:
     def test_public_submission_forms_include_the_server_checked_honeypot(self):
         for page in ("index.html", "events.html", "join.html"):
             body = (PROJECT_ROOT / page).read_bytes()
-            assert b'name="website"' in body
+            assert b'name="itclub_form_check"' in body
+            assert b'name="website"' not in body
             assert b'form-honeypot' in body
 
     def test_favicon_uses_the_existing_site_logo(self):

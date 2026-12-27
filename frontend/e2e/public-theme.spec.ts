@@ -6,7 +6,6 @@ const publicPages = [
   "events.html",
   "join.html",
   "programs.html",
-  "projects.html",
   "results.html",
   "team.html",
 ];

@@ -10,6 +10,7 @@ document.querySelectorAll('img[src="assets/logo.jpeg"],img[src="/assets/logo.jpe
 const mobileToggle=document.getElementById('mobileToggle'),navLinks=document.getElementById('navLinks');
 if(navLinks){
  const currentPage=location.pathname.split('/').pop()||'index.html';
+ navLinks.querySelectorAll('a[href]').forEach(link=>{if(link.getAttribute('href')?.toLowerCase()==='projects.html'||link.textContent.trim().toLowerCase()==='projects')link.closest('li')?.remove();});
  if(!navLinks.querySelector('a[href="index.html#about"],a[href="/index.html#about"]')){
   const item=document.createElement('li'),link=document.createElement('a'),home=navLinks.querySelector('a[href="index.html"],a[href="/index.html"]')?.closest('li');
   link.href='index.html#about';link.textContent='About Us';item.append(link);if(home)home.after(item);else navLinks.prepend(item);
@@ -25,12 +26,12 @@ if(navLinks){
  const teamLink=navLinks.querySelector('a[href="team.html"],a[href="/team.html"]');if(teamLink)teamLink.textContent='Our Team';
 }
 const joinCta=document.querySelector('.nav-actions a[href="join.html"],.nav-actions a[href="/join.html"]');if(joinCta)joinCta.textContent='Join Club';
-const navLinkLabels={home:'Home',about:'About Us',events:'Events',projects:'Projects','code-lab':'Code Lab',team:'Our Team',results:'Results',gallery:'Gallery'};
+const navLinkLabels={home:'Home',about:'About Us',events:'Events','code-lab':'Code Lab',team:'Our Team',results:'Results',gallery:'Gallery'};
 const navScrambleTimers=new WeakMap();
 function navThemeKey(link){
  const target=new URL(link.getAttribute('href')||'',location.href),page=target.pathname.replace(/\/+$/,'').split('/').pop()?.toLowerCase();
  if(page==='index.html'&&target.hash==='#about')return 'about';
- return ({'index.html':'home','events.html':'events','projects.html':'projects','programs.html':'code-lab','team.html':'team','results.html':'results','gallery.html':'gallery'})[page]||null;
+ return ({'index.html':'home','events.html':'events','programs.html':'code-lab','team.html':'team','results.html':'results','gallery.html':'gallery'})[page]||null;
 }
 function measureNavLinkWidth(link){
  const baseWidth=Number(link.dataset.navBaseWidth)||link.getBoundingClientRect().width,probe=document.createElement('span');
@@ -178,29 +179,46 @@ const modal=document.getElementById('registerModal'),registerForm=document.getEl
 document.addEventListener('click',e=>{if(!(e.target instanceof Element))return;const b=e.target.closest('[data-register-event]');if(!b||!modal)return;const eventId=b.dataset.registerEvent,title=b.dataset.eventTitle;if(!eventId)return;document.getElementById('registerModalTitle').textContent='Register: '+(title||'Event');document.getElementById('registerEventId').value=eventId;modal.classList.add('open');modal.setAttribute('aria-hidden','false');});
 document.querySelectorAll('[data-close-modal]').forEach(b=>b.addEventListener('click',()=>{modal?.classList.remove('open');modal?.setAttribute('aria-hidden','true');}));
 if(modal)modal.addEventListener('click',e=>{if(e.target===modal){modal.classList.remove('open');modal.setAttribute('aria-hidden','true');}});
-if(registerForm)registerForm.addEventListener('submit',async e=>{e.preventDefault();const v=formValues(registerForm),errorPanel=document.getElementById('registrationFormError'),successPanel=document.getElementById('registrationSuccess'),submitButton=registerForm.querySelector('button[type="submit"]');if(errorPanel)errorPanel.hidden=true;if(submitButton)submitButton.disabled=true;try{const result=await apiPost('/api/public/registrations',{name:v.name,email:v.email,website:v.website,data:{event_id:v.event_id,class:v.class_name,section:v.section,stream:v.stream}});if(!showReferenceSuccess(successPanel,'Your event registration was received.',result.id))throw new Error('Registration was received, but its reference could not be displayed. Contact the IT Club team.');registerForm.reset();modal.classList.remove('open');modal.setAttribute('aria-hidden','true');}catch(err){showSubmissionError(errorPanel,err);}finally{if(submitButton)submitButton.disabled=false;}});
-const joinForm=document.getElementById('joinPageForm');if(joinForm)joinForm.addEventListener('submit',async e=>{e.preventDefault();const v=formValues(joinForm),errorPanel=document.getElementById('joinFormError'),successPanel=document.getElementById('membershipSuccess'),submitButton=joinForm.querySelector('button[type="submit"]');if(errorPanel)errorPanel.hidden=true;if(submitButton)submitButton.disabled=true;try{const result=await apiPost('/api/public/memberships',{name:v.name,email:v.email,website:v.website,data:{phone:v.phone,class:v.class_name,section:v.section,stream:v.stream,interest:v.interest,portfolio:v.portfolio,motivation:v.motivation}});if(!showReferenceSuccess(successPanel,'Your membership application was received.',result.id))throw new Error('Application was received, but its reference could not be displayed. Contact the IT Club team.');joinForm.reset();}catch(err){showSubmissionError(errorPanel,err);}finally{if(submitButton)submitButton.disabled=false;}});
-const selectionForm=document.getElementById('selectionCheckForm'),selectionResult=document.getElementById('selectionResult');
-if(selectionForm&&selectionResult)selectionForm.addEventListener('submit',async e=>{
- e.preventDefault();
- const reference=(formValues(selectionForm).reference||'').trim();
- const field=selectionForm.elements.namedItem('reference');
- if(!/^(?:[A-Fa-f0-9]{12}|[A-Fa-f0-9]{32})$/.test(reference)){selectionResult.textContent='Please enter the application reference from your membership confirmation.';selectionResult.dataset.result='error';selectionResult.hidden=false;field.focus();return;}
- const button=selectionForm.querySelector('button[type="submit"]'),buttonLabel=button.textContent;
- button.disabled=true;button.textContent='Checking…';selectionResult.textContent='Checking your result…';selectionResult.dataset.result='pending';selectionResult.hidden=false;
- try{
-  const result=await apiPost('/api/public/selection-check',{reference});
-  selectionResult.textContent=result.message;selectionResult.dataset.result=result.result;
- }catch(error){
-  selectionResult.textContent=error.message||'Your result could not be checked. Please try again later.';selectionResult.dataset.result='error';
- }finally{button.disabled=false;button.textContent=buttonLabel;}
-});
+if(registerForm)registerForm.addEventListener('submit',async e=>{e.preventDefault();const v=formValues(registerForm),errorPanel=document.getElementById('registrationFormError'),successPanel=document.getElementById('registrationSuccess'),submitButton=registerForm.querySelector('button[type="submit"]');if(errorPanel)errorPanel.hidden=true;if(submitButton)submitButton.disabled=true;try{const result=await apiPost('/api/public/registrations',{name:v.name,email:v.email,website:v.itclub_form_check??'',data:{event_id:v.event_id,class:v.class_name,section:v.section,stream:v.stream}});if(!showReferenceSuccess(successPanel,'Your event registration was received.',result.id))throw new Error('Registration was received, but its reference could not be displayed. Contact the IT Club team.');registerForm.reset();modal.classList.remove('open');modal.setAttribute('aria-hidden','true');}catch(err){showSubmissionError(errorPanel,err);}finally{if(submitButton)submitButton.disabled=false;}});
+const joinForm=document.getElementById('joinPageForm');if(joinForm)joinForm.addEventListener('submit',async e=>{e.preventDefault();const v=formValues(joinForm),errorPanel=document.getElementById('joinFormError'),successPanel=document.getElementById('membershipSuccess'),submitButton=joinForm.querySelector('button[type="submit"]');if(errorPanel)errorPanel.hidden=true;if(submitButton)submitButton.disabled=true;try{const result=await apiPost('/api/public/memberships',{name:v.name,email:v.email,website:v.itclub_form_check??'',data:{phone:v.phone,class:v.class_name,section:v.section,stream:v.stream,interest:v.interest,portfolio:v.portfolio,motivation:v.motivation}});if(!showReferenceSuccess(successPanel,'Your membership application was received.',result.id))throw new Error('Application was received, but its reference could not be displayed. Contact the IT Club team.');joinForm.reset();}catch(err){showSubmissionError(errorPanel,err);}finally{if(submitButton)submitButton.disabled=false;}});
+const selectionForm=document.getElementById('selectionCheckForm'),selectionResultCard=document.getElementById('selectionResultCard');
+if(selectionForm&&selectionResultCard){
+ const selectionName=selectionForm.elements.namedItem('name'),resultIcon=document.getElementById('selectionResultIcon'),resultLabel=document.getElementById('selectionResultLabel'),resultTitle=document.getElementById('selectionResultTitle'),resultMessage=document.getElementById('selectionResultMessage');
+ const renderSelectionResult=(result,name='',kind=result?.result||'error')=>{
+  const views={
+   selected:{icon:'✓',label:'YOU’RE SELECTED',title:`Congratulations, ${name}!`,message:result?.message||'You are selected for the IT Club. Congratulations!'},
+   not_selected:{icon:'☹',label:'SELECTION UPDATE',title:`We’re sorry, ${name}.`,message:`${result?.message||'You were not selected for the IT Club at this time.'} Thank you for applying, and please keep learning and building with us.`},
+   pending:{icon:'…',label:'CHECK BACK SOON',title:'Your result is not published yet',message:result?.message||'Please check back later for an update.'},
+   not_found:{icon:'?',label:'NO MATCH FOUND',title:'We couldn’t find a result',message:result?.message||'Check the spelling of your full name and try again.'},
+   ambiguous:{icon:'!',label:'NAME MATCHES MULTIPLE APPLICANTS',title:'We need to verify your application',message:result?.message||'Please contact the IT Club team to verify your result.'},
+   checking:{icon:'···',label:'SEARCHING OFFICIAL RECORDS',title:'Checking your result…',message:'Please wait while we look up your name.'},
+   error:{icon:'!',label:'SEARCH UNAVAILABLE',title:'We couldn’t check your result',message:result?.message||'Please try again later.'},
+  };
+  const view=views[kind]||views.error;
+  selectionResultCard.dataset.result=kind;resultIcon.textContent=view.icon;resultLabel.textContent=view.label;resultTitle.textContent=view.title;resultMessage.textContent=view.message;selectionResultCard.hidden=false;
+ };
+ selectionName.addEventListener('input',()=>{selectionResultCard.hidden=true;});
+ selectionForm.addEventListener('submit',async e=>{
+  e.preventDefault();
+  const name=selectionName.value.trim();
+  if(name.length<2){renderSelectionResult({message:'Enter the full name on your membership application.'},name,'error');selectionName.focus();return;}
+  const button=selectionForm.querySelector('button[type="submit"]'),buttonLabel=button.textContent;
+  button.disabled=true;button.textContent='Searching…';renderSelectionResult(null,name,'checking');
+  try{
+   const result=await apiPost('/api/public/selection-check-by-name',{name});
+   renderSelectionResult(result,name);
+  }catch(error){
+   const kind=error.message?.startsWith('More than one application matches')?'ambiguous':'error';
+   renderSelectionResult({message:error.message||'Your result could not be checked. Please try again later.'},name,kind);
+  }finally{button.disabled=false;button.textContent=buttonLabel;}
+ });
+}
 // The public team roster is read-only; filters operate on the existing roster cards.
 (function(){const grid=document.getElementById('fullTeamGrid'),dropdown=document.getElementById('roleDropdown'),menu=document.getElementById('roleDropdownMenu'),btn=document.getElementById('roleDropdownBtn'),label=document.getElementById('roleDropdownLabel');if(!grid||!dropdown||!menu)return;let filter='all';
 function rebuild(){const cards=[...grid.querySelectorAll('.team-card')],groups=new Map();cards.forEach(c=>{const g=c.dataset.group||'Other';groups.set(g,(groups.get(g)||0)+1);});menu.replaceChildren();const opts=[['all',`All (${cards.length})`],...Array.from(groups,([g,n])=>[g.toLowerCase(),`${g} (${n})`])];opts.forEach(([value,text])=>{const b=document.createElement('button');b.type='button';b.className='role-option'+(filter===value?' active':'');b.textContent=text;b.addEventListener('click',()=>{filter=value;apply();rebuild();dropdown.classList.remove('open');btn?.setAttribute('aria-expanded','false');});menu.append(b);});const current=opts.find(o=>o[0]===filter);if(label)label.textContent=current?current[1]:opts[0][1];}
 function apply(){grid.querySelectorAll('.team-card').forEach(c=>c.classList.toggle('hidden',filter!=='all'&&(c.dataset.group||'').toLowerCase()!==filter));}
 btn?.addEventListener('click',e=>{e.stopPropagation();const open=dropdown.classList.toggle('open');btn.setAttribute('aria-expanded',String(open));});document.addEventListener('click',()=>dropdown.classList.remove('open'));document.addEventListener('itclub:team-content-updated',rebuild);rebuild();})();
-const contactForm=document.getElementById('contactPageForm');if(contactForm)contactForm.addEventListener('submit',async e=>{e.preventDefault();const v=formValues(contactForm),errorPanel=document.getElementById('contactFormError'),successPanel=document.getElementById('contactSuccess'),submitButton=contactForm.querySelector('button[type="submit"]');if(errorPanel)errorPanel.hidden=true;if(submitButton)submitButton.disabled=true;try{const result=await apiPost('/api/public/contacts',{name:v.name,email:v.email,website:v.website,data:{subject:v.subject,message:v.message}});if(!showReferenceSuccess(successPanel,'Your message was received.',result.id))throw new Error('Message was received, but its reference could not be displayed. Contact the IT Club team.');contactForm.reset();}catch(err){showSubmissionError(errorPanel,err);}finally{if(submitButton)submitButton.disabled=false;}});
+const contactForm=document.getElementById('contactPageForm');if(contactForm)contactForm.addEventListener('submit',async e=>{e.preventDefault();const v=formValues(contactForm),errorPanel=document.getElementById('contactFormError'),successPanel=document.getElementById('contactSuccess'),submitButton=contactForm.querySelector('button[type="submit"]');if(errorPanel)errorPanel.hidden=true;if(submitButton)submitButton.disabled=true;try{const result=await apiPost('/api/public/contacts',{name:v.name,email:v.email,website:v.itclub_form_check??'',data:{subject:v.subject,message:v.message}});if(!showReferenceSuccess(successPanel,'Your message was received.',result.id))throw new Error('Message was received, but its reference could not be displayed. Contact the IT Club team.');contactForm.reset();}catch(err){showSubmissionError(errorPanel,err);}finally{if(submitButton)submitButton.disabled=false;}});
 
 // Make dashboard feature cards keyboard and pointer accessible.
 document.querySelectorAll('.clickable-card[data-href]').forEach(card=>{const go=()=>location.href=card.dataset.href;card.addEventListener('click',go);card.addEventListener('keydown',e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();go();}});});
@@ -643,22 +661,6 @@ async function getPublishedCmsItems(path){
  if(!response.ok)throw new Error('Published website content is unavailable.');
  const items=await response.json();if(!Array.isArray(items))throw new Error('Unexpected published content response.');return items;
 }
-function renderPublishedProjects(items){
- const section=document.getElementById('publishedProjectsSection'),grid=document.getElementById('publishedProjectsGrid');if(!section||!grid)return;
- grid.querySelectorAll('[data-site-record-id]').forEach(card=>card.remove());
- items.filter(item=>item&&typeof item.id==='string'&&typeof item.title==='string').forEach(item=>{
-  const card=document.createElement('article');card.className='project-card';card.dataset.siteRecordId=item.id;card.dataset.order=String(Number.isInteger(item.order)?item.order:0);
-  const imageUrl=safeCmsImage(item.image);if(imageUrl){const image=document.createElement('img');image.className='published-project-image';image.src=imageUrl;image.alt='';image.loading='lazy';image.decoding='async';card.append(image);}
-  const meta=document.createElement('div');meta.className='event-meta';const category=document.createElement('span');category.className='mono cyan';category.textContent=typeof item.category==='string'&&item.category?item.category:'IT Club project';meta.append(category);card.append(meta);
-  const title=document.createElement('h3');title.textContent=item.title;card.append(title);
-  if(typeof item.summary==='string'&&item.summary){const summary=document.createElement('p');summary.className='project-summary';summary.textContent=item.summary;card.append(summary);}
-  if(typeof item.description==='string'&&item.description&&item.description!==item.summary){const description=document.createElement('p');description.className='project-description';description.textContent=item.description;card.append(description);}
-  if(typeof item.url==='string'&&item.url){const link=document.createElement('a');link.className='btn btn-dark btn-sm';link.href=item.url;link.target='_blank';link.rel='noopener noreferrer';link.textContent='View project';card.append(link);}
-  grid.append(card);
- });
- section.hidden=grid.childElementCount===0;
- document.dispatchEvent(new CustomEvent('itclub:published-content-loaded'));
-}
 function renderPublishedTeam(items){
  const grid=document.getElementById('fullTeamGrid');if(!grid)return;
  grid.querySelectorAll('[data-site-record-id]').forEach(card=>card.remove());
@@ -672,7 +674,6 @@ function renderPublishedTeam(items){
  document.dispatchEvent(new CustomEvent('itclub:team-content-updated'));
  document.dispatchEvent(new CustomEvent('itclub:published-content-loaded'));
 }
-async function loadPublishedProjectRecords(){try{renderPublishedProjects(await getPublishedCmsItems('/api/public/projects?limit=50'));}catch{}}
 async function loadPublishedTeamRecords(){try{renderPublishedTeam(await getPublishedCmsItems('/api/public/team?limit=50'));}catch{}}
 async function loadPublishedHomeContent(){
  if(!document.querySelector('[data-home-content-title],[data-home-content-summary]'))return;
@@ -684,6 +685,5 @@ async function loadPublishedHomeContent(){
   const image=document.querySelector('[data-home-content-image]'),imageUrl=safeCmsImage(content.image);if(image){image.hidden=!imageUrl;if(imageUrl)image.src=imageUrl;else image.removeAttribute('src');}document.dispatchEvent(new CustomEvent('itclub:published-content-loaded'));
  }catch{}
 }
-if(document.getElementById('publishedProjectsGrid'))void loadPublishedProjectRecords();
 if(document.getElementById('fullTeamGrid'))void loadPublishedTeamRecords();
 void loadPublishedHomeContent();

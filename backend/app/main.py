@@ -61,7 +61,7 @@ PUBLIC_EVENTS_CACHE_TTL_SECONDS=public_cache_ttl('PUBLIC_EVENTS_CACHE_TTL_SECOND
 PUBLIC_CONTENT_CACHE_TTL_SECONDS=public_cache_ttl('PUBLIC_CONTENT_CACHE_TTL_SECONDS',60)
 PUBLIC_SITE_SETTINGS_CACHE_TTL_SECONDS=public_cache_ttl('PUBLIC_SITE_SETTINGS_CACHE_TTL_SECONDS',60)
 SITE_ROOT=Path(os.getenv('SITE_ROOT',Path(__file__).resolve().parents[2])).resolve()
-PUBLIC_SITE_FILES={'404.html','500.html','admin-preview-bridge.js','code-lab-legacy.js','code-runner.html','code-runner.js','community.html','events.html','footer.css','footer.js','gallery.css','gallery.html','gallery.js','index.html','join.html','programs.html','projects.html','results.html','script.js','site-content.js','sitemap.xml','styles.css','team.html'}
+PUBLIC_SITE_FILES={'404.html','500.html','admin-preview-bridge.js','code-lab-legacy.js','code-runner.html','code-runner.js','community.html','events.html','footer.css','footer.js','gallery.css','gallery.html','gallery.js','index.html','join.html','programs.html','results.html','script.js','site-content.js','sitemap.xml','styles.css','team.html'}
 PUBLIC_SITE_FILES.add('code-lab-worker.js')
 PUBLIC_SITE_FILES.add('ghost-terminal.js')
 PUBLIC_SITE_DIRECTORIES={'admin','assets'}
@@ -193,7 +193,7 @@ def public_content_cache_key(slug):
     return f'{PUBLIC_CACHE_PREFIX}:content:{slug_hash}'
 def invalidate_public_record_cache(kind,*content_slugs):
     if kind=='event': invalidate_public_events_cache()
-    elif kind in {'project','team'}: invalidate_public_cache_keys(public_collection_cache_key(kind))
+    elif kind=='team': invalidate_public_cache_keys(public_collection_cache_key(kind))
     elif kind=='content':
         invalidate_public_cache_keys(*(public_content_cache_key(slug) for slug in set(content_slugs) if isinstance(slug,str) and slug))
 
@@ -283,13 +283,12 @@ def issue_account_totp_setup(account):
 ADMIN_PERMISSION_OPTIONS=frozenset({
     'overview:read','content:read','content:create','content:update','content:publish','content:delete',
     'events:read','events:create','events:update','events:delete',
-    'projects:read','projects:create','projects:update','projects:delete',
     'submissions:read','submissions:moderate','submissions:delete','media:read','media:upload','media:delete',
     'gallery:read','gallery:upload','gallery:edit','gallery:delete','gallery:publish',
 })
 ADMIN_DEFAULT_PERMISSIONS=frozenset({
     'overview:read','content:read','content:create','content:update',
-    'events:read','events:create','events:update','projects:read','projects:create','projects:update',
+    'events:read','events:create','events:update',
     'submissions:read','submissions:moderate','media:read','media:upload',
 })
 MEMBER_PERMISSION_OPTIONS=frozenset({'workspace:read','drafts:read','drafts:create','drafts:update','drafts:delete'})
@@ -492,7 +491,7 @@ class ApiRequestSizeLimitMiddleware:
         path=scope['path']
         limit=MAX_API_REQUEST_BYTES
         if path=='/api/auth/login': limit=MAX_LOGIN_REQUEST_BYTES
-        elif path in {'/api/public/memberships','/api/public/registrations','/api/public/selection-check','/api/public/contacts'}:
+        elif path in {'/api/public/memberships','/api/public/registrations','/api/public/selection-check','/api/public/selection-check-by-name','/api/public/contacts'}:
             limit=MAX_PUBLIC_FORM_REQUEST_BYTES
 
         content_lengths=[value for name,value in scope.get('headers',[]) if name.lower()==b'content-length']
@@ -633,6 +632,8 @@ class Submission(BaseModel):
     name:str=Field(min_length=2,max_length=160); email:EmailStr; data:dict=Field(default_factory=dict); website:Optional[str]=Field(default='',max_length=200)
 class SelectionCheck(BaseModel):
     reference:str=Field(pattern=r'^(?:[A-Fa-f0-9]{12}|[A-Fa-f0-9]{32})$')
+class SelectionNameCheck(BaseModel):
+    name:str=Field(min_length=2,max_length=160)
 class UpdateRecord(BaseModel): status:Optional[str]=Field(default=None,max_length=32); name:Optional[str]=Field(default=None,min_length=1,max_length=160); data:Optional[dict]=None
 class ContentInput(BaseModel): title:str=Field(min_length=1,max_length=160); data:dict=Field(default_factory=dict); status:Optional[str]=Field(default=None,max_length=32)
 class SiteSettingsUpdate(BaseModel):
@@ -1214,7 +1215,7 @@ def permanently_delete_recycle_item(item_id:int,request:Request,user:Principal=D
 @app.get('/api/member/workspace')
 def member_workspace(user:Principal=Depends(current_admin),s:Session=Depends(db)):
     require_permission(user,'workspace:read')
-    rows=s.scalars(select(Record).where(Record.kind.in_(['event','project','content']),Record.status=='published',Record.deleted_at.is_(None)).order_by(Record.updated_at.desc()).limit(200)).all()
+    rows=s.scalars(select(Record).where(Record.kind.in_(['event','content']),Record.status=='published',Record.deleted_at.is_(None)).order_by(Record.updated_at.desc()).limit(200)).all()
     return [{'kind':row.kind,'title':row.name,'status':row.status,'updated_at':row.updated_at.isoformat()} for row in rows]
 
 def serialize_draft(draft):
@@ -1304,7 +1305,7 @@ def clean_payload(data):
 
 CMS_TEXT_LIMITS={
     'description':2000,'summary':2000,'date':80,'location':120,'role':120,'bio':2000,
-    'group':80,'slug':80,'title':160,'announcement':2000,'message':2000,'category':80,
+    'group':80,'slug':80,'title':160,'announcement':2000,'message':2000,
 }
 def validate_public_media_reference(value,field='image'):
     if not isinstance(value,str): raise HTTPException(422,'Images must use a public assets path or published media reference.' if field=='image' else f'{field.title()} must be a safe HTTPS URL.')
@@ -1359,20 +1360,12 @@ def safe_public_media_reference(value):
     try: return validate_public_media_reference(value)
     except HTTPException: return ''
 
-def safe_public_link_reference(value):
-    try:
-        value=validate_public_media_reference(value,'url')
-        if value.startswith('https://') or value.startswith('/assets/'): return value
-    except HTTPException: pass
-    return ''
-
 SITE_FOOTER_SETTING_KEYS=('facebook_url','instagram_url','discord_url','newsletter_url')
 SITE_CONTENT_DEFAULTS={
     'brand':{'name':'IT club','logo':'/assets/logo.png'},
     'navigation':[
         {'label':'Home','href':'index.html','visible':True},
         {'label':'Events','href':'events.html','visible':True},
-        {'label':'Projects','href':'projects.html','visible':True},
         {'label':'Code Lab','href':'programs.html','visible':True},
         {'label':'Team','href':'team.html','visible':True},
         {'label':'Results','href':'results.html','visible':True},
@@ -1381,12 +1374,11 @@ SITE_CONTENT_DEFAULTS={
     'join_cta':{'label':'Become a Member','href':'join.html'},
     'theme':{'accent':'#38bdf8','accent_secondary':'#8b5cf6','background':'#07090f'},
     'seo':{
-        'home':{'title':'IT Club — Building the Next Generation of Builders','description':'Explore CCRC IT Club events, projects, community programs, and membership opportunities in Lalitpur, Nepal.'},
+        'home':{'title':'IT Club — Building the Next Generation of Builders','description':'Explore CCRC IT Club events, community programs, and membership opportunities in Lalitpur, Nepal.'},
         'events':{'title':'Events — IT club','description':'Find CCRC IT Club workshops, hackathons, CTF competitions, and developer meetups.'},
-        'projects':{'title':'Projects — IT club','description':'Explore student software, cybersecurity, and campus technology projects from CCRC IT Club.'},
         'team':{'title':'IT Club Team','description':'Meet the dedicated students leading technology, events, sponsorships, and innovation at IT club.'},
         'join':{'title':'Become a Member — IT club','description':'Apply to join CCRC IT Club and connect with students building software, security, design, and AI projects.'},
-        'results':{'title':'Results — IT Club','description':'Verified IT Club competition results, event highlights, and project milestones.'},
+        'results':{'title':'Results — IT Club','description':'Verified IT Club competition results, event highlights, and club achievements.'},
         'programs':{'title':'Code Lab — IT Club','description':'Practice Python, JavaScript, and TypeScript in the CCRC IT Club browser-isolated Code Lab.'},
         'community':{'title':'Developer Community — IT club','description':'Join the IT Club developer community to connect, learn, and build together.'},
         'gallery':{'title':'Gallery — IT Club','description':'Browse published photos from CCRC IT Club events, workshops, and club moments.'},
@@ -1398,19 +1390,10 @@ SITE_CONTENT_DEFAULTS={
             'team_title':'Meet Our Core Team','team_link':'View the full team →',
             'team_featured':['Deepshan Bhatta','Christina Poudel','Sarbesh Mishra','Aayush Adhikari','Sonu Mishra'],
             'cta_title':'Ready to Build With Us?',
-            'cta_copy':'Check out our upcoming hackathons, open-source projects, full leadership team, or apply to become a member today.',
+            'cta_copy':'Check out our upcoming hackathons, developer community, full leadership team, or apply to become a member today.',
             'contact_title':'Contact the IT Club','contact_copy':'Send a message to the club team. Your message will be stored for administrator follow-up.',
         },
         'events':{'hero_title':'Upcoming & Past Events','hero_summary':'Join our hands-on bootcamps, national hackathons, CTF competitions, and developer meetups.','schedule_title':'Event Schedule'},
-        'projects':{
-            'hero_title':'IT club Projects','hero_summary':'Student-built portals, developer tools, cybersecurity scanners, and campus utilities.',
-            'section_title':'Explore what we build with','section_copy':'Hands-on learning across software, security, cloud, and emerging technology.',
-            'cards':[
-                {'title':'CampusConnect Portal','description':'Unified dashboard for student notices, club registrations, event QR check-ins, and resource sharing.','category':'TypeScript','metric':'★ 128','visible':True},
-                {'title':'SecuScan CLI','description':'Automated security header and dependency auditor tailored for student hackathon web projects.','category':'Python','metric':'★ 94','visible':True},
-                {'title':'JudgeX Sandbox','description':'Lightweight, fast code execution engine used to grade competitive programming contests on campus.','category':'Rust','metric':'★ 76','visible':True},
-            ],
-        },
         'team':{
             'hero_title':'Full IT club Team','hero_summary':'Meet the dedicated students leading technology, events, sponsorships, and innovation at IT club.','section_title':'All Members',
             'members':[
@@ -1435,10 +1418,10 @@ SITE_CONTENT_DEFAULTS={
         },
         'join':{'hero_title':'Become a Member of IT club','hero_summary':'Join a vibrant community of developers, ethical hackers, designers, and AI builders.','form_title':'Application Form','form_copy':'Please fill in accurate details so our Executive Committee can review your application.','submit_label':'Submit Membership Application'},
         'results':{
-            'hero_title':'IT Club Selection Results','hero_summary':'Check your IT Club selection result using the private reference provided after your membership application.',
-            'check_title':'Check your selection','check_copy':'Enter the application reference you received after submitting your membership application. Keep it private.',
+            'hero_title':'IT Club Selection Results','hero_summary':'Search your full name to see your official IT Club selection result.',
+            'check_title':'Check your selection','check_copy':'Enter the full name you used on your membership application.',
             'section_title':'Verified results','section_copy':'Results are shared here once the details have been confirmed by the club team.',
-            'empty_title':'No verified results yet','empty_copy':'There are no official results to display right now. Check back for confirmed updates from club events, competitions, and project work.',
+            'empty_title':'No verified results yet','empty_copy':'There are no official results to display right now. Check back for confirmed updates from club events and competitions.',
         },
         'programs':{'hero_title':'IT Club Code Lab','hero_summary':'Practice programming in a safe, browser-isolated workspace. Python, JavaScript, and TypeScript run locally; no code or input is sent to a remote compiler.'},
         'community':{'hero_title':'Developer Community','hero_summary':'Connect, learn, and build with the student developer community at CCRC IT Club.'},
@@ -1446,7 +1429,7 @@ SITE_CONTENT_DEFAULTS={
     },
     'footer':{
         'description':'Fostering a culture of innovation and excellence in computer science at CCRC. Join us to transform ideas into reality.',
-        'email':'itclub@ccrc.edu.np','location':'CCRC, Balkumari, Lalitpur, Nepal',
+        'email':'itclub@ccrc.edu.np','location':'CCRC, Balkumari, Kathmandu, Nepal',
         'updates':'Get notified about upcoming events, workshops, and tech news from CCRC IT Club.',
         'copyright':'IT Club. All rights reserved.','builder':'Aditya Kumar Pandey','builder_url':'https://www.instagram.com/aadi_32121/',
         'links':[
@@ -1464,7 +1447,7 @@ SITE_CONTENT_DEFAULTS={
 def validate_site_href(value):
     if not isinstance(value,str) or len(value)>2048 or any(ord(char)<32 for char in value): raise HTTPException(422,'Website links must be short, safe URLs.')
     value=value.strip()
-    if re.fullmatch(r'/?(?:index|events|projects|programs|team|results|join|community|gallery)\.html(?:#[A-Za-z0-9_-]+)?',value) or re.fullmatch(r'#[A-Za-z0-9_-]+',value): return value
+    if re.fullmatch(r'/?(?:index|events|programs|team|results|join|community|gallery)\.html(?:#[A-Za-z0-9_-]+)?',value) or re.fullmatch(r'#[A-Za-z0-9_-]+',value): return value
     try: parsed=urlsplit(value); parsed.port
     except ValueError: raise HTTPException(422,'Website links must be safe HTTPS or internal page URLs.')
     if parsed.scheme=='https' and parsed.hostname and not parsed.username and not parsed.password and not parsed.fragment.startswith('javascript:'): return value
@@ -1481,6 +1464,7 @@ def ensure_gallery_site_links(content):
     if not isinstance(navigation,list):
         navigation=[]
         content['navigation']=navigation
+    navigation[:]=[item for item in navigation if not (isinstance(item,dict) and isinstance(item.get('label'),str) and item['label'].strip().casefold()=='projects')]
     nav_link=next((item for item in navigation if isinstance(item,dict) and item.get('href') in {'gallery.html','/gallery.html'}),None)
     if nav_link is None:
         if len(navigation)>=80: navigation.pop()
@@ -1742,6 +1726,21 @@ def selection_check(body:SelectionCheck,s:Session=Depends(db)):
         return {'result':'not_selected','message':'You are not selected for the IT Club at this time.'}
     return {'result':'pending','message':'Your selection result has not been published yet. Please check back later.'}
 
+@app.post('/api/public/selection-check-by-name',dependencies=[selection_check_rate_limit])
+def selection_check_by_name(body:SelectionNameCheck,s:Session=Depends(db)):
+    name=body.name.strip()
+    if len(name)<2: raise HTTPException(422,'Enter your full name.')
+    records=s.scalars(select(Record).where(Record.kind=='membership',func.lower(func.trim(Record.name))==name.casefold(),Record.deleted_at.is_(None)).limit(2)).all()
+    if len(records)>1: raise HTTPException(409,'More than one application matches that name. Please contact the IT Club team to verify your result.')
+    if not records:
+        return {'result':'not_found','message':'No matching application was found. Check the spelling or contact the IT Club team.'}
+    record=records[0]
+    if record.status in {'approved','selected'}:
+        return {'result':'selected','message':'You are selected for the IT Club. Congratulations!'}
+    if record.status in {'rejected','not_selected'}:
+        return {'result':'not_selected','message':'You are not selected for the IT Club at this time.'}
+    return {'result':'pending','message':'Your selection result has not been published yet. Please check back later.'}
+
 @app.post('/api/public/registrations',dependencies=[public_form_rate_limit])
 def registration(body:Submission,request:Request,s:Session=Depends(db)):
     verify_request_origin(request)
@@ -1835,24 +1834,13 @@ def public_collection(kind,limit,s):
         item={'id':record.public_id,'title':record.name[:160],
               'image':safe_public_media_reference(data.get('image','')) if isinstance(data.get('image',''),str) else '',
               'order':data.get('order') if type(data.get('order')) is int else 0}
-        if kind=='project':
-            for key,limit_value in (('summary',2000),('description',2000),('category',80)):
-                value=data.get(key)
-                if isinstance(value,str): item[key]=value[:limit_value]
-            link=data.get('url',data.get('link',''))
-            item['url']=safe_public_link_reference(link) if isinstance(link,str) and link else ''
-        else:
-            for key,limit_value in (('role',120),('bio',2000),('group',80)):
-                value=data.get(key)
-                if isinstance(value,str): item[key]=value[:limit_value]
+        for key,limit_value in (('role',120),('bio',2000),('group',80)):
+            value=data.get(key)
+            if isinstance(value,str): item[key]=value[:limit_value]
         items.append(item)
     items.sort(key=lambda item:(item['order'],item['title'].casefold(),item['id']))
     public_cache_set(cache_key,items,PUBLIC_CONTENT_CACHE_TTL_SECONDS)
     return items[:limit]
-
-@app.get('/api/public/projects')
-def public_projects(limit:int=Query(default=50,ge=1,le=100),s:Session=Depends(db)):
-    return public_collection('project',limit,s)
 
 @app.get('/api/public/team')
 def public_team(limit:int=Query(default=50,ge=1,le=100),s:Session=Depends(db)):
@@ -1924,7 +1912,7 @@ def list_content_versions(item_type:str,item_id:str,user:Principal=Depends(curre
             try: record=s.get(Record,int(item_id))
             except ValueError: record=None
             if record: version_item_id=str(record.id)
-        if not record or record.kind not in {'event','project','team','content'}: raise HTTPException(404,'Versioned content not found')
+        if not record or record.kind not in {'event','team','content'}: raise HTTPException(404,'Versioned content not found')
     elif item_type=='site-settings' and item_id=='1':
         if not s.get(SiteSettings,1): return []
         version_item_id=item_id
@@ -1942,7 +1930,7 @@ def restore_content_version(item_type:str,item_id:str,version:int,request:Reques
         if not record:
             try: record=s.get(Record,int(item_id))
             except ValueError: record=None
-        if not record or record.deleted_at is not None or record.kind not in {'event','project','team','content'}: raise HTTPException(404,'Versioned content not found')
+        if not record or record.deleted_at is not None or record.kind not in {'event','team','content'}: raise HTTPException(404,'Versioned content not found')
         snapshot=source.snapshot if isinstance(source.snapshot,dict) else {}
         name=snapshot.get('name'); status=snapshot.get('status'); data=snapshot.get('data')
         if not isinstance(name,str) or not isinstance(status,str) or status not in RECORD_STATUS_ALLOWLISTS[record.kind]: raise HTTPException(409,'This content version cannot be restored.')
@@ -1966,26 +1954,25 @@ def restore_content_version(item_type:str,item_id:str,version:int,request:Reques
     audit(s,audit_actor(user.account_id),'restore',resource,item_id,role=user.role,page='/admin/settings')
     return {'restored':True,'version':version}
 
-MANAGED_RECORD_KINDS=('membership','registration','contact','event','project','team','content')
+MANAGED_RECORD_KINDS=('membership','registration','contact','event','team','content')
 RECORD_READ_PERMISSION={
     'membership':'submissions:read','registration':'submissions:read','contact':'submissions:read',
-    'event':'events:read','project':'projects:read','content':'content:read','team':'team:manage',
+    'event':'events:read','content':'content:read','team':'team:manage',
 }
-RECORD_CREATE_PERMISSION={'event':'events:create','project':'projects:create','content':'content:create','team':'team:manage'}
+RECORD_CREATE_PERMISSION={'event':'events:create','content':'content:create','team':'team:manage'}
 RECORD_UPDATE_PERMISSION={
     'membership':'submissions:moderate','registration':'submissions:moderate','contact':'submissions:moderate',
-    'event':'events:update','project':'projects:update','content':'content:update','team':'team:manage',
+    'event':'events:update','content':'content:update','team':'team:manage',
 }
 RECORD_DELETE_PERMISSION={
     'membership':'submissions:delete','registration':'submissions:delete','contact':'submissions:delete',
-    'event':'events:delete','project':'projects:delete','content':'content:delete','team':'team:manage',
+    'event':'events:delete','content':'content:delete','team':'team:manage',
 }
 RECORD_STATUS_ALLOWLISTS={
     'membership':frozenset({'new','reviewing','selected','not_selected'}),
     'registration':frozenset({'new','approved','rejected'}),
     'contact':frozenset({'new','read','replied'}),
     'event':frozenset({'draft','published','completed','cancelled'}),
-    'project':frozenset({'draft','published','archived'}),
     'team':frozenset({'draft','published','archived'}),
     'content':frozenset({'draft','published','archived'}),
 }
@@ -2025,7 +2012,7 @@ def list_records(kind:str,page:int=Query(default=1,ge=1,le=100000),page_size:int
 @app.post('/api/admin/records/{kind}')
 def add_record(kind:str,body:ContentInput,request:Request,user:Principal=Depends(current_admin),s:Session=Depends(db)):
     csrf(request)
-    if kind not in {'event','project','team','content'}: raise HTTPException(403,'This resource cannot be created here')
+    if kind not in {'event','team','content'}: raise HTTPException(403,'This resource cannot be created here')
     require_permission(user,RECORD_CREATE_PERMISSION[kind])
     allowed_statuses=RECORD_STATUS_ALLOWLISTS[kind]
     status=body.status or ('published' if kind!='content' else 'draft')
@@ -2053,14 +2040,14 @@ def update_record(record_id:int,body:UpdateRecord,request:Request,user:Principal
     if body.name is not None:
         r.name=body.name.strip()
     if body.data is not None:
-        updated_payload=validate_public_content_data(r.kind,body.data) if r.kind in {'event','project','team','content'} else clean_payload(body.data)
+        updated_payload=validate_public_content_data(r.kind,body.data) if r.kind in {'event','team','content'} else clean_payload(body.data)
         if r.kind=='registration':
             previous_payload=r.payload if isinstance(r.payload,dict) else {}
             if updated_payload.get('event_id')!=previous_payload.get('event_id'):
                 raise HTTPException(422,'The event for an existing registration cannot be changed.')
         r.payload=updated_payload
     r.updated_at=datetime.now(timezone.utc)
-    if r.kind in {'event','project','team','content'}:
+    if r.kind in {'event','team','content'}:
         record_content_version(s,'record',r.public_id,content_version_snapshot('record',r),audit_actor(user.account_id))
     s.commit()
     invalidate_public_record_cache(r.kind,old_content_slug,r.payload.get('slug') if isinstance(r.payload,dict) else None)
@@ -2309,7 +2296,7 @@ def public_content_media(filename:str,s:Session=Depends(db)):
     match=re.fullmatch(r'([0-9a-f]{32})\.(png|jpg|webp)',filename)
     if not match: raise HTTPException(404,'Media not found')
     reference=f'/api/public/media/{filename}'
-    referenced=s.scalar(select(Record.id).where(Record.kind.in_(['event','project','team','content']),Record.status.in_(['published','completed']),Record.deleted_at.is_(None),Record.payload['image'].as_string()==reference).limit(1))
+    referenced=s.scalar(select(Record.id).where(Record.kind.in_(['event','team','content']),Record.status.in_(['published','completed']),Record.deleted_at.is_(None),Record.payload['image'].as_string()==reference).limit(1))
     settings=s.get(SiteSettings,1)
     site_reference=site_content_references_media(site_content_values(settings),reference)
     if referenced is None and not site_reference:
@@ -2585,7 +2572,7 @@ def admin_gallery_photo_file(photo_id:int,variant:Literal['image','thumbnail'],u
     if not path or not path.is_file(): raise HTTPException(404,'Gallery photo not found')
     return FileResponse(path,media_type='image/webp',headers={'Cache-Control':'private, no-store','X-Content-Type-Options':'nosniff'})
 
-ADMIN_PREVIEW_TEMPLATES={'index.html','events.html','projects.html','team.html'}
+ADMIN_PREVIEW_TEMPLATES={'index.html','events.html','team.html'}
 @app.get('/admin/preview/{page}',include_in_schema=False)
 def admin_preview_page(page:str,user:Principal=Depends(current_admin)):
     ensure_super_admin(user)
@@ -2688,7 +2675,7 @@ async def security_headers(request:Request,call_next):
             )
     else:
         response.headers['Content-Security-Policy']=api_content_security_policy()
-    if admin_preview or request.url.path in {'/api/admin','/api/member','/api/super-admin','/api/public/selection-check'} or request.url.path.startswith(('/api/admin/','/api/auth/','/api/member/','/api/super-admin/')):
+    if admin_preview or request.url.path in {'/api/admin','/api/member','/api/super-admin','/api/public/selection-check','/api/public/selection-check-by-name'} or request.url.path.startswith(('/api/admin/','/api/auth/','/api/member/','/api/super-admin/')):
         response.headers['Cache-Control']='private, no-store'
     if APP_ENV=='production': response.headers['Strict-Transport-Security']='max-age=31536000'
     return response
@@ -2703,7 +2690,7 @@ def public_sitemap(request:Request):
             or parsed.path not in ('','/') or parsed.query or parsed.fragment or (APP_ENV=='production' and parsed.scheme!='https')):
         raise HTTPException(500,'PUBLIC_SITE_URL must be an HTTP origin, and HTTPS in production.')
     origin=f'{parsed.scheme}://{parsed.netloc}'
-    paths=('/','/events.html','/projects.html','/programs.html','/team.html','/results.html','/community.html','/join.html','/gallery.html')
+    paths=('/','/events.html','/programs.html','/team.html','/results.html','/community.html','/join.html','/gallery.html')
     entries=''.join(f'<url><loc>{xml_escape(origin+path)}</loc></url>' for path in paths)
     content=f'<?xml version="1.0" encoding="UTF-8"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">{entries}</urlset>'
     return Response(content,media_type='application/xml',headers={'Cache-Control':'public, max-age=3600'})

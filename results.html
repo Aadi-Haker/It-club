@@ -3,17 +3,17 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <meta name="description" content="Verified IT Club competition results, event highlights, and project milestones." />
+  <meta name="description" content="Verified IT Club competition results, event highlights, and club achievements." />
   <meta property="og:type" content="website" />
   <meta property="og:title" content="Results — IT Club" />
-  <meta property="og:description" content="Verified IT Club competition results, event highlights, and project milestones." />
+  <meta property="og:description" content="Verified IT Club competition results, event highlights, and club achievements." />
   <meta name="twitter:card" content="summary" />
   <title>Results — IT Club</title>
   <link rel="icon" type="image/png" href="assets/logo.png" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="styles.css?v=20261227-brand-restore" />
+  <link rel="stylesheet" href="styles.css?v=20261227-name-results" />
   <script>
     (function () {
       const saved = localStorage.getItem('it-club-theme');
@@ -40,7 +40,6 @@
       <ul class="nav-links" id="navLinks">
         <li><a href="index.html">Home</a></li>
         <li><a href="events.html">Events</a></li>
-        <li><a href="projects.html">Projects</a></li>
         <li><a href="programs.html">Code Lab</a></li>
         <li><a href="team.html">Team</a></li>
         <li><a href="results.html" class="active" aria-current="page">Results</a></li>
@@ -74,21 +73,31 @@
   <main>
     <section class="page-hero container">
       <h1>IT Club Selection Results</h1>
-      <p>Check your IT Club selection result using the private reference provided after your membership application.</p>
+      <p>Search your full name to see your official IT Club selection result.</p>
     </section>
 
     <section class="section container" aria-labelledby="selection-check-title">
       <div class="form-page-card selection-checker">
+        <div class="selection-brand">
+          <span class="brand-icon"><img src="assets/logo.png" alt="IT Club logo" class="brand-logo" /></span>
+          <div><span class="eyebrow mono">OFFICIAL IT CLUB RESULTS</span><p>Member selection lookup</p></div>
+        </div>
         <h2 id="selection-check-title">Check your selection</h2>
-        <p class="card-desc">Enter the application reference you received after submitting your membership application. Keep it private.</p>
+        <p class="card-desc">Enter the full name you used on your membership application.</p>
         <form class="modal-form" id="selectionCheckForm" novalidate>
-          <label for="selectionReference">Application reference
-            <input id="selectionReference" name="reference" type="text" inputmode="text" autocomplete="off" minlength="12" maxlength="32" pattern="(?:[A-Fa-f0-9]{12}|[A-Fa-f0-9]{32})" aria-describedby="selectionReferenceHelp" required />
+          <label for="selectionName">Full name
+            <input id="selectionName" name="name" type="search" autocomplete="name" minlength="2" maxlength="160" aria-describedby="selectionNameHelp" required />
           </label>
-          <p class="form-hint" id="selectionReferenceHelp">References are case-insensitive. Do not share your reference publicly.</p>
-          <button type="submit" class="btn btn-gradient btn-lg full-width">Check Result</button>
+          <p class="form-hint" id="selectionNameHelp">Use your full application name. If another applicant shares your name, contact the IT Club team.</p>
+          <button type="submit" class="btn btn-gradient btn-lg full-width">Search Result</button>
         </form>
-        <p class="selection-result" id="selectionResult" role="status" aria-live="polite" hidden></p>
+        <section class="selection-result-card" id="selectionResultCard" role="status" aria-live="polite" aria-atomic="true" hidden>
+          <div class="selection-confetti" aria-hidden="true"><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span></div>
+          <span class="selection-result-icon" id="selectionResultIcon" aria-hidden="true"></span>
+          <span class="eyebrow mono" id="selectionResultLabel"></span>
+          <h3 id="selectionResultTitle"></h3>
+          <p id="selectionResultMessage"></p>
+        </section>
       </div>
     </section>
 
@@ -104,7 +113,7 @@
       <div class="event-empty" role="status" aria-live="polite">
         <span class="pill-tag muted">No results published</span>
         <h3>No verified results yet</h3>
-        <p>There are no official results to display right now. Check back for confirmed updates from club events, competitions, and project work.</p>
+        <p>There are no official results to display right now. Check back for confirmed updates from club events and competitions.</p>
       </div>
     </section>
 
@@ -118,23 +127,23 @@
       </div>
 
       <div class="cards-grid">
-        <article class="project-card">
+        <article class="event-card">
           <div class="event-meta"><span class="pill-tag">Competitions</span></div>
           <h3>Competition outcomes</h3>
           <p>Confirmed placements, awards, and challenge outcomes will be listed with their event context.</p>
           <a class="btn btn-dark btn-sm" href="events.html">Explore events</a>
         </article>
-        <article class="project-card">
+        <article class="event-card">
           <div class="event-meta"><span class="pill-tag">Community</span></div>
           <h3>Event highlights</h3>
           <p>Highlights from workshops, meetups, and other club activities can be shared after they take place.</p>
           <a class="btn btn-dark btn-sm" href="events.html">View event schedule</a>
         </article>
-        <article class="project-card">
+        <article class="event-card">
           <div class="event-meta"><span class="pill-tag">Builds</span></div>
-          <h3>Project milestones</h3>
-          <p>Meaningful project releases and milestones can be recognized as teams make progress.</p>
-          <a class="btn btn-dark btn-sm" href="projects.html">Explore projects</a>
+          <h3>Code Lab</h3>
+          <p>Practice programming with the club’s browser-isolated coding workspace.</p>
+          <a class="btn btn-dark btn-sm" href="programs.html">Open Code Lab</a>
         </article>
       </div>
     </section>
@@ -147,6 +156,6 @@
   </footer>
 
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
-  <script src="script.js?v=20261227-theme-colors-v2"></script>
+  <script src="script.js?v=20261227-name-results"></script>
 </body>
 </html>

@@ -9,7 +9,6 @@ const navigation = [
   ["Home", "/"],
   ["About Us", "/index.html#about"],
   ["Events", "/events.html"],
-  ["Projects", "/projects.html"],
   ["Code Lab", "/code-lab"],
   ["Our Team", "/team.html"],
   ["Results", "/results.html"],

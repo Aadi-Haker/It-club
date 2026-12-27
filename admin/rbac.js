@@ -5,7 +5,6 @@ const rbacPermissionByLabel={
   'Event registrations':'submissions:read',
   'Contact messages':'submissions:read',
   Events:'events:read',
-  Projects:'projects:read',
   'Team members':null,
   'Website content':'content:read',
   'Audit log':null,
@@ -43,8 +42,8 @@ function applyRbacPrincipal(principal){
 function filterRecordActions(){
   if(!activeRbacPrincipal||activeRbacPrincipal.is_super_admin)return;
   const permissions=new Set(activeRbacPrincipal.permissions);
-  const updatePermission={membership:'submissions:moderate',registration:'submissions:moderate',contact:'submissions:moderate',event:'events:update',project:'projects:update',content:'content:update'};
-  const deletePermission={membership:'submissions:delete',registration:'submissions:delete',contact:'submissions:delete',event:'events:delete',project:'projects:delete',content:'content:delete'};
+  const updatePermission={membership:'submissions:moderate',registration:'submissions:moderate',contact:'submissions:moderate',event:'events:update',content:'content:update'};
+  const deletePermission={membership:'submissions:delete',registration:'submissions:delete',contact:'submissions:delete',event:'events:delete',content:'content:delete'};
   document.querySelectorAll('#content tbody tr').forEach(row=>{
     const kind=row.cells[1]?.textContent?.trim();
     if(!permissions.has(updatePermission[kind]))row.querySelectorAll('[data-status]').forEach(button=>button.remove());

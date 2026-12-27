@@ -196,13 +196,13 @@ describe("admin API base URL", () => {
 
 describe("admin resource API kinds", () => {
   it("maps plural list and export URLs to singular backend record kinds", async () => {
-    const kinds = ["memberships", "registrations", "events", "projects", "team", "contact", "content"];
+    const kinds = ["memberships", "registrations", "events", "team", "contact", "content"];
     const paths = kinds.flatMap((kind) => [
       `/api/admin/records/${kind}`,
       `/api/admin/export/${kind}`,
     ]);
     const expected = kinds.flatMap((kind) => {
-      const apiKind = ({ memberships: "membership", registrations: "registration", events: "event", projects: "project" } as Record<string, string>)[kind] ?? kind;
+      const apiKind = ({ memberships: "membership", registrations: "registration", events: "event" } as Record<string, string>)[kind] ?? kind;
       return [`/api/admin/records/${apiKind}?page=1&page_size=50`, `/api/admin/export/${apiKind}`];
     });
 

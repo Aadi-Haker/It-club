@@ -9,7 +9,7 @@ describe("SiteFooter", () => {
 
     expect(footer).toContain("Fostering a culture of innovation and excellence in computer science at CCRC.");
     expect(footer).toContain('href="mailto:itclub@ccrc.edu.np"');
-    expect(footer).toContain("CCRC, Balkumari, Lalitpur, Nepal");
+    expect(footer).toContain("CCRC, Balkumari, Kathmandu, Nepal");
     expect(footer).not.toContain('class="club-footer-social"');
     expect(footer).not.toContain("Join our Discord");
     expect(footer).not.toContain("Subscribe to Updates");

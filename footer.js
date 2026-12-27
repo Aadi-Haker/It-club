@@ -66,7 +66,7 @@
           </div>
           <div class="club-footer-contact-row">
             <span class="club-footer-contact-icon club-footer-location" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M20 10c0 5-8 12-8 12S4 15 4 10a8 8 0 1 1 16 0Z"/><circle cx="12" cy="10" r="2.5"/></svg></span>
-            <div><span class="club-footer-label">Our location</span><span class="club-footer-contact-value">CCRC, Balkumari, Lalitpur, Nepal</span></div>
+            <div><span class="club-footer-label">Our location</span><span class="club-footer-contact-value">CCRC, Balkumari, Kathmandu, Nepal</span></div>
           </div>
         </div>
       </section>
