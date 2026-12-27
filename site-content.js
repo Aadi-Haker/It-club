@@ -10,11 +10,29 @@
   function setText(root,selector,value){const text=plainText(value);root.querySelectorAll(selector).forEach(element=>{element.replaceChildren(document.createTextNode(text));});}
   function setMeta(name,value,property=false){const key=property?'property':'name';let tag=document.head.querySelector(`meta[${key}="${name}"]`);if(!tag){tag=document.createElement('meta');tag.setAttribute(key,name);document.head.append(tag);}tag.content=plainText(value,500);}
   function pageSection(content){return content?.pages?.[pageName()]||{};}
+  const themeStyleId='itclub-site-content-theme';
   function applyTheme(theme){
     if(!theme||typeof theme!=='object')return;
     const accent=theme.accent,secondary=theme.accent_secondary,background=theme.background;
     if(!/^#[\da-f]{6}$/i.test(accent||'')||!/^#[\da-f]{6}$/i.test(secondary||'')||!/^#[\da-f]{6}$/i.test(background||''))return;
-    const root=document.documentElement.style,light=document.documentElement.getAttribute('data-theme')==='light';root.setProperty('--cyan',accent);root.setProperty('--purple',secondary);root.setProperty('--bg',light?'#f8fafc':background);root.setProperty('--grad',`linear-gradient(90deg,${secondary} 0%,${accent} 100%)`);root.setProperty('--grad-text',`linear-gradient(90deg,${accent} 0%,${secondary} 100%)`);
+    let style=document.getElementById(themeStyleId);
+    if(!style){style=document.createElement('style');style.id=themeStyleId;document.head.append(style);}
+    style.textContent=`
+      :root:not([data-theme="light"]) {
+        --bg: ${background};
+        --cyan: ${accent};
+        --purple: ${secondary};
+        --grad: linear-gradient(90deg, ${secondary} 0%, ${accent} 100%);
+        --grad-text: linear-gradient(90deg, ${accent} 0%, ${secondary} 100%);
+      }
+      :root[data-theme="light"] {
+        --bg: #f8fafc;
+        --cyan: #0284c7;
+        --purple: #8b5cf6;
+        --grad: linear-gradient(90deg, #4f46e5 0%, #0284c7 100%);
+        --grad-text: linear-gradient(90deg, #0f172a 0%, #4338ca 55%, #0284c7 100%);
+      }
+    `;
   }
   function applyNavigation(content){
     const nav=document.getElementById('navLinks'),items=Array.isArray(content.navigation)?content.navigation:[];

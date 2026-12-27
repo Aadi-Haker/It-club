@@ -14,6 +14,8 @@ def main():
         "Bypass",
         "-File",
         str(launcher),
+        "-Port",
+        "18001",
     ]
     try:
         return subprocess.call(command, cwd=project_root)

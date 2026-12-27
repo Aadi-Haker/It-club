@@ -32,6 +32,7 @@ function Show-ExecutionRuntimeStatus {
     catch { }
 
     Write-Warning 'Docker CLI is installed but its engine is not running. Open Docker Desktop from the Windows Start menu, start the Linux-container engine if prompted, wait for "Engine running", verify with docker info, then rerun this start script. No images are downloaded automatically.'
+    $global:LASTEXITCODE = 0
 }
 
 function Open-LocalHomepage {
@@ -52,7 +53,7 @@ if (Test-Path -LiteralPath $venvPython -PathType Leaf) {
     foreach ($markerFile in @(Get-LocalServerMarkerFiles -Directory $markerDirectory)) {
         $server = Read-VerifiedLocalServerMarker -MarkerPath $markerFile.FullName -BackendRoot $backendRoot -PythonPath $venvPython
         if ($server) {
-            if (-not $portWasExplicit -or $server.Port -eq $requestedPort) {
+            if ($server.Port -eq $requestedPort) {
                 Write-Host "This project's API is already running at http://127.0.0.1:$($server.Port)/ (PID $($server.ProcessId))."
                 Open-LocalHomepage -Port $server.Port
                 return
@@ -64,23 +65,11 @@ if (Test-Path -LiteralPath $venvPython -PathType Leaf) {
     }
 }
 
-if ($portWasExplicit) {
-    $existingProjectServer = Find-LocalUvicornServer -Port $requestedPort -BackendRoot $backendRoot -PythonPath $venvPython
-    if ($existingProjectServer) {
-        Write-Host "This project's API is already running at http://127.0.0.1:$requestedPort/ (PID $($existingProjectServer.ProcessId))."
-        Open-LocalHomepage -Port $requestedPort
-        return
-    }
-}
-else {
-    for ($candidatePort = 18001; $candidatePort -le 18100; $candidatePort++) {
-        $existingProjectServer = Find-LocalUvicornServer -Port $candidatePort -BackendRoot $backendRoot -PythonPath $venvPython
-        if ($existingProjectServer) {
-            Write-Host "This project's API is already running at http://127.0.0.1:$candidatePort/ (PID $($existingProjectServer.ProcessId))."
-            Open-LocalHomepage -Port $candidatePort
-            return
-        }
-    }
+$existingProjectServer = Find-LocalUvicornServer -Port $requestedPort -BackendRoot $backendRoot -PythonPath $venvPython
+if ($existingProjectServer) {
+    Write-Host "This project's API is already running at http://127.0.0.1:$requestedPort/ (PID $($existingProjectServer.ProcessId))."
+    Open-LocalHomepage -Port $requestedPort
+    return
 }
 
 if (-not (Test-Path -LiteralPath $envPath -PathType Leaf)) {
@@ -88,26 +77,12 @@ if (-not (Test-Path -LiteralPath $envPath -PathType Leaf)) {
     throw 'Created backend/.env from the example. Set your own ADMIN_USERNAME and ADMIN_PASSWORD there, then run this script again.'
 }
 
-$selectedPort = $null
-if ($portWasExplicit) {
-    if (-not (Test-LocalPortAvailable -Port $requestedPort)) {
-        $owner = Get-LocalPortOwnerDescription -Port $requestedPort
-        throw "Explicit local port $requestedPort is busy: $owner Choose another port with -Port; no process was stopped."
-    }
-    $selectedPort = $requestedPort
+if (-not (Test-LocalPortAvailable -Port $requestedPort)) {
+    $owner = Get-LocalPortOwnerDescription -Port $requestedPort
+    throw "Local port $requestedPort is busy: $owner Choose another port with -Port; no process was stopped."
 }
-else {
-    $selectedPort = Get-NextAvailableLocalPort -FirstPort 18001 -LastPort 18100
-    if (-not $selectedPort) {
-        throw 'No free local port was found in 18001-18100. Choose a free port explicitly with -Port.'
-    }
-    if ($selectedPort -eq 18001) {
-        Write-Host 'Using the default local API port 18001.'
-    }
-    else {
-        Write-Host "Default port 18001 is busy; selected the next free local port $selectedPort."
-    }
-}
+$selectedPort = $requestedPort
+Write-Host "Using local API port $selectedPort."
 
 & (Join-Path $PSScriptRoot 'setup-local.ps1')
 if ($LASTEXITCODE -ne 0) {

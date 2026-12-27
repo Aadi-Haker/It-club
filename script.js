@@ -1,6 +1,6 @@
 // IT Club website interactions. Official records are submitted to the backend API;
 // browser storage is used only for the visual theme preference.
-const sharedFooterScript=document.createElement('script');sharedFooterScript.src=new URL('footer.js?v=20261227-theme-fix',document.currentScript?.src||location.href).href;sharedFooterScript.async=false;document.head.append(sharedFooterScript);
+const sharedFooterScript=document.createElement('script');sharedFooterScript.src=new URL('footer.js?v=20261227-theme-colors-v2',document.currentScript?.src||location.href).href;sharedFooterScript.async=false;document.head.append(sharedFooterScript);
 if(new URLSearchParams(location.search).get('admin-preview')==='1'&&window.parent!==window){const previewBridgeScript=document.createElement('script');previewBridgeScript.src=new URL('admin-preview-bridge.js',document.currentScript?.src||location.href).href;document.head.append(previewBridgeScript);}
 const localApiPort=['3000','8080'].includes(location.port)?'18001':(location.port||'18001');
 const localApiBase=['localhost','127.0.0.1'].includes(location.hostname)?`${location.protocol}//${location.hostname}:${localApiPort}`:'';
@@ -673,8 +673,9 @@ async function loadPublishedTeamRecords(){try{renderPublishedTeam(await getPubli
 async function loadPublishedHomeContent(){
  if(!document.querySelector('[data-home-content-title],[data-home-content-summary]'))return;
  try{const response=await fetch(API_BASE+'/api/public/content/home',{headers:{Accept:'application/json'},credentials:'omit',cache:'no-store'});if(!response.ok)return;const content=await response.json();
-  if(typeof content.title==='string'&&content.title.trim())document.querySelector('[data-home-content-title]')?.replaceChildren(document.createTextNode(content.title));
-  if(typeof content.summary==='string'&&content.summary.trim())document.querySelector('[data-home-content-summary]')?.replaceChildren(document.createTextNode(content.summary));
+  const isPlaceholderCopy=content.title?.trim()==='Welcome'&&content.summary?.trim()==='Public announcement';
+  if(!isPlaceholderCopy&&typeof content.title==='string'&&content.title.trim())document.querySelector('[data-home-content-title]')?.replaceChildren(document.createTextNode(content.title));
+  if(!isPlaceholderCopy&&typeof content.summary==='string'&&content.summary.trim())document.querySelector('[data-home-content-summary]')?.replaceChildren(document.createTextNode(content.summary));
   for(const key of ['description','announcement','message']){const element=document.querySelector(`[data-home-content-${key}]`),value=content[key];if(element){element.hidden=typeof value!=='string'||!value.trim();if(!element.hidden)element.textContent=value;}}
   const image=document.querySelector('[data-home-content-image]'),imageUrl=safeCmsImage(content.image);if(image){image.hidden=!imageUrl;if(imageUrl)image.src=imageUrl;else image.removeAttribute('src');}document.dispatchEvent(new CustomEvent('itclub:published-content-loaded'));
  }catch{}

@@ -1195,6 +1195,11 @@ def test_api_request_timeout_returns_a_bounded_sanitized_504(monkeypatch):
         return {'ok':True}
     route_path='/api/test-request-timeout'
     api.app.add_api_route(route_path,slow_endpoint,methods=['GET'])
+    routes=api.app.router.routes
+    timeout_route=next(route for route in routes if getattr(route,'path',None)==route_path)
+    fallback_index=next((index for index,route in enumerate(routes) if getattr(route,'path',None)=='/{site_path:path}'),len(routes))
+    route_index=routes.index(timeout_route)
+    if route_index>fallback_index: routes.insert(fallback_index,routes.pop(route_index))
     monkeypatch.setattr(api,'API_REQUEST_TIMEOUT_SECONDS',0.001)
     try:
         response=client.get(route_path)

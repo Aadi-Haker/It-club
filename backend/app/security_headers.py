@@ -79,6 +79,7 @@ def legacy_content_security_policy(content, sandbox_runner=False, websocket_sour
                 f"{base_origin}/assets/vendor/pyodide/",
                 f"{base_origin}/assets/vendor/sqljs/",
                 f"{base_origin}/api/public/site-settings",
+                f"{base_origin}/api/public/site-content",
                 f"{base_origin}/api/local/code-lab/status",
                 *websocket_sources,
             ]
@@ -104,6 +105,8 @@ def legacy_content_security_policy(content, sandbox_runner=False, websocket_sour
     )
     if monaco_editor:
         directives += ("style-src-attr 'unsafe-inline'", f"style-src-elem {' '.join(style_sources)} 'unsafe-inline'")
+    elif not sandbox_runner:
+        directives += (f"style-src-elem {' '.join(style_sources)} 'unsafe-inline'",)
     return "; ".join(directives)
 
 

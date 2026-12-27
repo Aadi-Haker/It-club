@@ -2,7 +2,7 @@
   const scriptUrl = document.currentScript?.src;
   if (scriptUrl && !document.querySelector('script[data-site-content-script]')) {
     const siteContentScript = document.createElement('script');
-    siteContentScript.src = new URL('site-content.js?v=site-content-v1', scriptUrl).href;
+    siteContentScript.src = new URL('site-content.js?v=20261227-theme-colors-v2', scriptUrl).href;
     siteContentScript.async = false;
     siteContentScript.dataset.siteContentScript = 'true';
     document.head.append(siteContentScript);
