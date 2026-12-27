@@ -12,6 +12,7 @@ __pycache__/
 /backend/.local-servers/
 venv/
 *.db
+*.bak
 *.sqlite3
 backend/media/
 node_modules/
