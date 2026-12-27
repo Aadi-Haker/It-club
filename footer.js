@@ -49,6 +49,7 @@
           <li><a href="events.html">Events</a></li>
           <li><a href="team.html">Our Team</a></li>
           <li><a href="join.html">Join Club</a></li>
+          <li><a href="gallery.html">Gallery</a></li>
         </ul>
       </nav>
 

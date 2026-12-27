@@ -1352,6 +1352,7 @@ def test_security_headers_include_csp_without_inline_script_exceptions():
     assert "frame-ancestors 'none'" in policy
     assert "'unsafe-inline'" not in policy
     assert "'unsafe-eval'" not in policy
+    assert "blob:" in policy.split('style-src-elem ',1)[1].split(';',1)[0]
 
 def test_inline_csp_hashes_normalize_windows_line_endings():
     from app.security_headers import legacy_content_security_policy
@@ -1443,7 +1444,8 @@ def test_legacy_code_lab_isolation_headers_and_terminal_assets_are_scoped():
 
     programs_policy=programs.headers['content-security-policy']
     assert "style-src-attr 'unsafe-inline'" in programs_policy
-    assert "style-src-elem 'self' https://fonts.googleapis.com 'unsafe-inline'" in programs_policy
+    style_element_policy=programs_policy.split('style-src-elem ',1)[1].split(';',1)[0]
+    assert 'blob:' in style_element_policy and "'unsafe-inline'" in style_element_policy
     assert "style-src-attr 'unsafe-inline'" not in runner.headers['content-security-policy']
 
 def test_global_api_rate_limit_applies_to_general_api_routes(monkeypatch):
@@ -2246,12 +2248,12 @@ def test_record_status_migration_runs_on_a_fresh_schema():
             os.environ['DATABASE_URL']=f"sqlite:///{database_path.as_posix()}"
             command.upgrade(config,'head')
             inspector=inspect(migration_engine)
-            assert {'records','membership_email_guards','site_settings','backup_runs'}<=set(inspector.get_table_names())
+            assert {'records','membership_email_guards','site_settings','backup_runs','gallery_albums','gallery_photos'}<=set(inspector.get_table_names())
             assert 'mfa_nonce' in {column['name'] for column in inspector.get_columns('rbac_accounts')}
             assert 'content_versions' in inspector.get_table_names()
             assert 'site_content' in {column['name'] for column in inspector.get_columns('site_settings')}
             with migration_engine.connect() as connection:
-                assert connection.execute(text('SELECT version_num FROM alembic_version')).scalar_one()=='0011_full_site_content_versions'
+                assert connection.execute(text('SELECT version_num FROM alembic_version')).scalar_one()=='0012_gallery'
         finally:
             if previous_url is None: os.environ.pop('DATABASE_URL',None)
             else: os.environ['DATABASE_URL']=previous_url
@@ -2279,9 +2281,9 @@ def test_email_guard_and_settings_migrations_apply_to_existing_schema():
 
             with migration_engine.connect() as connection:
                 assert connection.execute(text('SELECT email_normalized FROM membership_email_guards')).scalars().all()==['legacy@example.com']
-                assert connection.execute(text('SELECT version_num FROM alembic_version')).scalar_one()=='0011_full_site_content_versions'
+                assert connection.execute(text('SELECT version_num FROM alembic_version')).scalar_one()=='0012_gallery'
             migrated_tables=set(inspect(migration_engine).get_table_names())
-            assert {'membership_email_guards','site_settings','backup_runs','registration_email_guards','content_versions'}<=migrated_tables
+            assert {'membership_email_guards','site_settings','backup_runs','registration_email_guards','content_versions','gallery_albums','gallery_photos'}<=migrated_tables
             assert 'site_content' in {column['name'] for column in inspect(migration_engine).get_columns('site_settings')}
             assert 'rbac_accounts' not in migrated_tables
         finally:
@@ -2335,3 +2337,263 @@ def test_production_admin_login_requires_account_totp(monkeypatch):
         assert isolated_client.get('/api/auth/me').status_code==200
     with SessionLocal() as session:
         session.delete(session.get(security.RbacAccount,account_id));session.commit()
+
+def make_gallery_jpeg():
+    from PIL import Image
+
+    image=Image.new('RGB',(16,10),(24,120,190))
+    exif=Image.Exif();exif[271]='Test camera metadata';exif[274]=6
+    output=io.BytesIO();image.save(output,format='JPEG',exif=exif)
+    return output.getvalue()
+
+def test_gallery_api_upload_publication_recycle_restore_and_audit(tmp_path,monkeypatch):
+    from PIL import Image
+    from sqlalchemy import select
+    from app.main import Audit,GalleryAlbum,GalleryPhoto
+
+    monkeypatch.setenv('MEDIA_DIR',str(tmp_path/'gallery-media'))
+    with TestClient(app) as admin:
+        assert login_with(admin,'admin','test-password-that-is-long-enough').status_code==200
+        headers=csrf_headers(admin)
+        created=admin.post('/api/admin/gallery/albums',json={
+            'title':'Gallery lifecycle test','category':'workshop','description':'A private API test album',
+            'album_date':'2026-04-15','sort_order':0,
+        },headers=headers)
+        assert created.status_code==201
+        album_id=created.json()['id']
+
+        uploaded=admin.post(f'/api/admin/gallery/albums/{album_id}/photos',
+            files=[('files',('renamed-not-an-image.bin',make_gallery_jpeg(),'application/octet-stream'))],headers=headers)
+        assert uploaded.status_code==201,uploaded.text
+        photo=uploaded.json()['items'][0]
+        photo_id=photo['id']
+        assert photo['published'] is False
+        assert photo['width']==10 and photo['height']==16
+        assert admin.get('/api/public/gallery/photos').json()['total']==0
+        assert admin.get(f'/api/public/gallery/photos/{photo_id}/image').status_code==404
+
+        published_album=admin.patch(f'/api/admin/gallery/albums/{album_id}',json={'published':True},headers=headers)
+        assert published_album.status_code==200
+        assert admin.get('/api/public/gallery/photos').json()['total']==0
+        published_photo=admin.patch(f'/api/admin/gallery/photos/{photo_id}',json={'published':True},headers=headers)
+        assert published_photo.status_code==200
+        public=admin.get('/api/public/gallery/photos?search=metadata&page=1&page_size=10')
+        assert public.status_code==200 and public.json()['total']==0
+        public=admin.get('/api/public/gallery/photos?search=gallery&page=1&page_size=10')
+        assert public.status_code==200 and public.json()['total']==1
+        assert public.headers['cache-control']=='no-store'
+        source=admin.get(public.json()['items'][0]['src'])
+        assert source.status_code==200 and source.headers['content-type']=='image/webp'
+        assert source.headers['cache-control']=='no-store'
+        with Image.open(io.BytesIO(source.content)) as normalized:
+            assert normalized.format=='WEBP' and not normalized.getexif()
+        assert admin.get('/api/public/gallery/albums').json()[0]['title']=='Gallery lifecycle test'
+
+        hidden=admin.patch(f'/api/admin/gallery/albums/{album_id}',json={'published':False},headers=headers)
+        assert hidden.status_code==200 and admin.get('/api/public/gallery/photos').json()['total']==0
+        assert admin.patch(f'/api/admin/gallery/albums/{album_id}',json={'published':True},headers=headers).status_code==200
+
+        deleted_photo=admin.delete(f'/api/admin/gallery/photos/{photo_id}',headers=headers)
+        assert deleted_photo.status_code==200 and admin.get('/api/public/gallery/photos').json()['total']==0
+        photo_bin=next(item for item in admin.get('/api/super-admin/recycle-bin').json()
+                       if item['type']=='gallery_photo' and item['reference']==str(photo_id))
+        assert admin.post(f"/api/super-admin/recycle-bin/{photo_bin['id']}/restore",headers=headers).status_code==200
+        assert admin.get('/api/public/gallery/photos').json()['total']==1
+
+        deleted_album=admin.delete(f'/api/admin/gallery/albums/{album_id}',headers=headers)
+        assert deleted_album.status_code==200
+        assert admin.get('/api/public/gallery/albums').json()==[]
+        assert admin.get(f'/api/public/gallery/photos/{photo_id}/image').status_code==404
+        album_bin=next(item for item in admin.get('/api/super-admin/recycle-bin').json()
+                       if item['type']=='gallery_album' and item['reference']==str(album_id))
+        assert admin.post(f"/api/super-admin/recycle-bin/{album_bin['id']}/restore",headers=headers).status_code==200
+        assert admin.get('/api/public/gallery/photos').json()['total']==1
+        actions={'create','upload','publish','unpublish','delete','restore'}
+        with SessionLocal() as session:
+            logged=session.scalars(select(Audit.action).where(Audit.resource.in_(['gallery_album','gallery_photo']))).all()
+            assert actions<=set(logged)
+            assert session.get(GalleryAlbum,album_id).deleted_at is None
+            assert session.get(GalleryPhoto,photo_id).deleted_at is None
+
+def test_gallery_upload_rejects_non_images_and_per_file_size_limit(tmp_path,monkeypatch):
+    monkeypatch.setenv('MEDIA_DIR',str(tmp_path/'gallery-media'))
+    with TestClient(app) as admin:
+        assert login_with(admin,'admin','test-password-that-is-long-enough').status_code==200
+        headers=csrf_headers(admin)
+        album=admin.post('/api/admin/gallery/albums',json={'title':'Image validation test'},headers=headers)
+        assert album.status_code==201
+        album_id=album.json()['id']
+        not_image=admin.post(f'/api/admin/gallery/albums/{album_id}/photos',
+            files=[('files',('club-photo.jpg',b'not an image','image/jpeg'))],headers=headers)
+        assert not_image.status_code==415
+        oversized=admin.post(f'/api/admin/gallery/albums/{album_id}/photos',
+            files=[('files',('large.webp',b'x'*(5*1024*1024+1),'image/webp'))],headers=headers)
+        assert oversized.status_code==413
+        partial_batch=admin.post(f'/api/admin/gallery/albums/{album_id}/photos',
+            files=[('files',('valid.jpeg',make_gallery_jpeg(),'image/jpeg')),
+                   ('files',('invalid.png',b'not an image','image/png'))],headers=headers)
+        assert partial_batch.status_code==415
+        assert admin.get(f'/api/admin/gallery/albums/{album_id}/photos').json()==[]
+        assert list((tmp_path/'gallery-media').glob('*.webp'))==[]
+
+def test_gallery_upload_rate_limit_is_enforced():
+    with TestClient(app) as admin:
+        assert login_with(admin,'admin','test-password-that-is-long-enough').status_code==200
+        headers=csrf_headers(admin)
+        album=admin.post('/api/admin/gallery/albums',json={'title':'Upload rate-limit test'},headers=headers)
+        assert album.status_code==201
+        album_id=album.json()['id']
+        for index in range(10):
+            rejected=admin.post(f'/api/admin/gallery/albums/{album_id}/photos',
+                files=[('files',(f'invalid-{index}.jpg',b'not an image','image/jpeg'))],headers=headers)
+            assert rejected.status_code==415
+        limited=admin.post(f'/api/admin/gallery/albums/{album_id}/photos',
+            files=[('files',('rate-limited.jpg',b'not an image','image/jpeg'))],headers=headers)
+        assert limited.status_code==429
+
+@pytest.mark.parametrize('image_format',['JPEG','PNG','WEBP'])
+def test_gallery_image_processor_accepts_only_supported_decodable_formats(image_format):
+    from PIL import Image
+    from app.gallery_images import GalleryImageError,process_gallery_image
+
+    image=Image.new('RGBA' if image_format in {'PNG','WEBP'} else 'RGB',(12,8),(25,90,160,120) if image_format in {'PNG','WEBP'} else (25,90,160))
+    content=io.BytesIO();image.save(content,format=image_format)
+    original,thumbnail,width,height=process_gallery_image(content.getvalue())
+    assert (width,height)==(12,8)
+    for data in (original,thumbnail):
+        with Image.open(io.BytesIO(data)) as decoded:
+            assert decoded.format=='WEBP' and not decoded.getexif()
+    invalid=io.BytesIO();image.save(invalid,format='GIF')
+    with pytest.raises(GalleryImageError): process_gallery_image(invalid.getvalue())
+
+def test_gallery_image_processor_enforces_dimension_and_pixel_limits():
+    from PIL import Image
+    from app.gallery_images import GalleryImageError,process_gallery_image
+
+    for size in ((8193,1),(4001,4000)):
+        image=Image.new('1',size,0)
+        content=io.BytesIO();image.save(content,format='PNG',optimize=True)
+        with pytest.raises(GalleryImageError): process_gallery_image(content.getvalue())
+
+def test_gallery_storage_rejects_path_traversal_and_sanitizes_text(tmp_path,monkeypatch):
+    from fastapi import HTTPException
+    from app.main import gallery_file_path,gallery_text
+
+    monkeypatch.setenv('MEDIA_DIR',str(tmp_path/'gallery-media'))
+    assert gallery_file_path('../outside.webp') is None
+    assert gallery_file_path('a'*32+'.jpg') is None
+    valid_path=gallery_file_path('a'*32+'.webp')
+    assert valid_path is not None and valid_path.parent== (tmp_path/'gallery-media').resolve()
+    with pytest.raises(HTTPException): gallery_text('Bad\nTitle',160,'Album title')
+
+def test_gallery_permissions_are_separate_for_read_edit_upload_delete_and_publish():
+    with TestClient(app) as super_admin:
+        assert login_with(super_admin,'admin','test-password-that-is-long-enough').status_code==200
+        headers=csrf_headers(super_admin)
+        album=super_admin.post('/api/admin/gallery/albums',json={'title':'Permission test album'},headers=headers)
+        assert album.status_code==201
+        album_id=album.json()['id']
+        account=create_account(super_admin,'gallery-publisher','admin','Gallery-publisher-passphrase-12!')
+        assert account.status_code==201
+        account_id=account.json()['id']
+        updated=super_admin.patch(f'/api/super-admin/accounts/{account_id}',json={'permissions':['gallery:publish']},headers=headers)
+        assert updated.status_code==200
+        with TestClient(app) as publisher:
+            assert login_with(publisher,'gallery-publisher','Gallery-publisher-passphrase-12!').status_code==200
+            publish_headers=csrf_headers(publisher)
+            assert publisher.get('/api/admin/gallery/albums').status_code==403
+            assert publisher.post('/api/admin/gallery/albums',json={'title':'No edit permission'},headers=publish_headers).status_code==403
+            assert publisher.patch(f'/api/admin/gallery/albums/{album_id}',json={'published':True},headers=publish_headers).status_code==200
+            assert publisher.patch(f'/api/admin/gallery/albums/{album_id}',json={'title':'No edit permission'},headers=publish_headers).status_code==403
+            assert publisher.post(f'/api/admin/gallery/albums/{album_id}/photos',
+                files=[('files',('no-upload.jpg',b'not an image','image/jpeg'))],headers=publish_headers).status_code==403
+            assert publisher.delete(f'/api/admin/gallery/albums/{album_id}',headers=publish_headers).status_code==403
+
+        reader=create_account(super_admin,'gallery-reader','admin','Gallery-reader-passphrase-12!')
+        assert reader.status_code==201
+        reader_id=reader.json()['id']
+        assert super_admin.patch(f'/api/super-admin/accounts/{reader_id}',json={'permissions':['gallery:read']},headers=headers).status_code==200
+        with TestClient(app) as read_only:
+            assert login_with(read_only,'gallery-reader','Gallery-reader-passphrase-12!').status_code==200
+            read_headers=csrf_headers(read_only)
+            assert read_only.get('/api/admin/gallery/albums').status_code==200
+            assert read_only.post('/api/admin/gallery/albums',json={'title':'No edit'},headers=read_headers).status_code==403
+            assert read_only.patch(f'/api/admin/gallery/albums/{album_id}',json={'published':False},headers=read_headers).status_code==403
+
+        uploader=create_account(super_admin,'gallery-uploader','admin','Gallery-uploader-passphrase-12!')
+        assert uploader.status_code==201
+        uploader_id=uploader.json()['id']
+        assert super_admin.patch(f'/api/super-admin/accounts/{uploader_id}',json={'permissions':['gallery:upload']},headers=headers).status_code==200
+        with TestClient(app) as upload_only:
+            assert login_with(upload_only,'gallery-uploader','Gallery-uploader-passphrase-12!').status_code==200
+            upload_headers=csrf_headers(upload_only)
+            assert upload_only.get('/api/admin/gallery/albums').status_code==403
+            accepted=upload_only.post(f'/api/admin/gallery/albums/{album_id}/photos',
+                files=[('files',('invalid.jpg',b'not an image','image/jpeg'))],headers=upload_headers)
+            assert accepted.status_code==415
+            assert upload_only.delete(f'/api/admin/gallery/albums/{album_id}',headers=upload_headers).status_code==403
+        with TestClient(app) as no_csrf:
+            assert login_with(no_csrf,'admin','test-password-that-is-long-enough').status_code==200
+            assert no_csrf.post('/api/admin/gallery/albums',json={'title':'Missing CSRF'}).status_code==403
+
+def test_gallery_navigation_survives_saved_content_and_sitemap_lists_page():
+    from app.main import SITE_CONTENT_DEFAULTS,validate_site_content
+
+    legacy={key:value for key,value in SITE_CONTENT_DEFAULTS.items()}
+    legacy['navigation']=[item for item in legacy['navigation'] if item['href']!='gallery.html']
+    legacy['footer']={**legacy['footer'],'links':[item for item in legacy['footer']['links'] if item['href']!='gallery.html']}
+    content=validate_site_content(legacy)
+    assert any(item['href']=='gallery.html' and item['visible'] for item in content['navigation'])
+    assert any(item['href']=='gallery.html' and item['visible'] for item in content['footer']['links'])
+    sitemap=client.get('/sitemap.xml')
+    gallery=client.get('/gallery.html')
+    admin_console=client.get('/admin/')
+    assert b'/gallery.html' in sitemap.content and sitemap.headers['content-type'].startswith('application/xml')
+    assert gallery.status_code==200 and b'galleryLightbox' in gallery.content
+    assert client.get('/gallery.css').status_code==200
+    assert client.get('/gallery.js').status_code==200
+    assert client.get('/admin/gallery.js').status_code==200
+    assert client.get('/admin/gallery-admin.css').status_code==200
+    assert "img-src 'self' data: blob:" in admin_console.headers['content-security-policy']
+    assert "img-src 'self' data:;" in gallery.headers['content-security-policy']
+    styles=client.get('/gallery.css').text
+    assert '[data-theme="light"]' in styles and '@media (max-width: 720px)' in styles
+    assert 'columns: 3 250px' in styles and 'columns: 2 150px' in styles
+
+def test_gallery_migration_is_backed_up_before_upgrade_and_keeps_existing_rows():
+    import shutil
+    from alembic import command
+    from alembic.config import Config
+    from sqlalchemy import create_engine,inspect,text
+
+    with tempfile.TemporaryDirectory(prefix='gallery-backup-before-migration-',dir=PROJECT_ROOT/'backend') as temporary_directory:
+        database_path=Path(temporary_directory)/'existing.sqlite'
+        backup_path=Path(temporary_directory)/'existing.before-gallery-migration.sqlite.bak'
+        migration_engine=create_engine(f"sqlite:///{database_path.as_posix()}")
+        backup_engine=None
+        previous_url=os.environ.get('DATABASE_URL')
+        config=Config(str(PROJECT_ROOT/'backend'/'alembic.ini'))
+        try:
+            with migration_engine.begin() as connection:
+                connection.execute(text('CREATE TABLE alembic_version (version_num VARCHAR(32) NOT NULL PRIMARY KEY)'))
+                connection.execute(text("INSERT INTO alembic_version (version_num) VALUES ('0011_full_site_content_versions')"))
+                connection.execute(text('CREATE TABLE records (id INTEGER PRIMARY KEY, name TEXT NOT NULL)'))
+                connection.execute(text("INSERT INTO records (id,name) VALUES (41,'existing record')"))
+            shutil.copy2(database_path,backup_path)
+            assert backup_path.is_file()
+            os.environ['DATABASE_URL']=f"sqlite:///{database_path.as_posix()}"
+            command.upgrade(config,'head')
+            inspector=inspect(migration_engine)
+            assert {'gallery_albums','gallery_photos'}<=set(inspector.get_table_names())
+            with migration_engine.connect() as connection:
+                assert connection.execute(text('SELECT name FROM records WHERE id=41')).scalar_one()=='existing record'
+                assert connection.execute(text('SELECT version_num FROM alembic_version')).scalar_one()=='0012_gallery'
+            backup_engine=create_engine(f"sqlite:///{backup_path.as_posix()}")
+            with backup_engine.connect() as backup:
+                assert backup.execute(text('SELECT name FROM records WHERE id=41')).scalar_one()=='existing record'
+                assert 'gallery_albums' not in inspect(backup).get_table_names()
+        finally:
+            if previous_url is None: os.environ.pop('DATABASE_URL',None)
+            else: os.environ['DATABASE_URL']=previous_url
+            if backup_engine: backup_engine.dispose()
+            migration_engine.dispose()

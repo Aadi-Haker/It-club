@@ -49,7 +49,7 @@ def websocket_sources_for_origin(origin, local_development=False):
     return tuple(sources)
 
 
-def legacy_content_security_policy(content, sandbox_runner=False, websocket_sources=(), monaco_editor=False, admin_preview=False, site_origin=None):
+def legacy_content_security_policy(content, sandbox_runner=False, websocket_sources=(), monaco_editor=False, admin_preview=False, site_origin=None, image_previews=False):
     script_sources = ["'self'", "'wasm-unsafe-eval'"]
     style_sources = ["'self'", "https://fonts.googleapis.com"]
     if sandbox_runner:
@@ -58,10 +58,12 @@ def legacy_content_security_policy(content, sandbox_runner=False, websocket_sour
         script_sources.append("'unsafe-eval'")
         script_sources.append("blob:")
         script_sources.extend(_content_hashes(_INLINE_SCRIPT, content))
+        style_sources.append("blob:")
     else:
         script_sources.append("https://cdn.jsdelivr.net")
         script_sources.extend(_content_hashes(_INLINE_SCRIPT, content))
         style_sources.extend(_content_hashes(_INLINE_STYLE, content))
+        style_sources.append("blob:")
     frame_ancestors = "'self'" if sandbox_runner or admin_preview else "'none'"
     if sandbox_runner:
         connect_sources = ["'self'"]
@@ -92,7 +94,7 @@ def legacy_content_security_policy(content, sandbox_runner=False, websocket_sour
         "default-src 'self'",
         f"script-src {' '.join(script_sources)}",
         f"style-src {' '.join(style_sources)}",
-        f"img-src 'self' data:{' blob:' if admin_preview else ''}",
+        f"img-src 'self' data:{' blob:' if admin_preview or image_previews else ''}",
         f"font-src {font_sources}",
         f"connect-src {' '.join(connect_sources)}",
         "worker-src 'self' blob: data:",
@@ -106,7 +108,7 @@ def legacy_content_security_policy(content, sandbox_runner=False, websocket_sour
     if monaco_editor:
         directives += ("style-src-attr 'unsafe-inline'", f"style-src-elem {' '.join(style_sources)} 'unsafe-inline'")
     elif not sandbox_runner:
-        directives += (f"style-src-elem {' '.join(style_sources)} 'unsafe-inline'",)
+        directives += (f"style-src-elem {' '.join(style_sources)}",)
     return "; ".join(directives)
 
 

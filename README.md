@@ -4,8 +4,8 @@ The IT Club project is a multi-page public website with a FastAPI backend, a bro
 
 ## Features and implemented fixes
 
-- **Public site and forms:** Home, About, Events, Projects, Team, Results, Join Club, Community, and Programs pages. Membership, event registration, contact, and selection-check submissions are validated by the API. Event registration uses a public event ID and requires a published event with registration open; duplicate email/event registrations are blocked. Application, event registration, and contact success states show persistent confirmation references with copy controls.
-- **Admin Console:** Server-enforced Super Admin, Admin, and Member roles, account/session management, permission checks, audit history, paginated/searchable record lists, and type-specific record statuses. CSV exports remain complete and permission-checked. Admin status changes use optimistic UI with rollback on failure.
+- **Public site and forms:** Home, About, Events, Projects, Team, Results, Join Club, Community, Programs, and Gallery pages. The Gallery shows only published albums/photos, with search, album filtering, lazy-loaded responsive masonry, pagination, and a keyboard/swipe/zoom lightbox; it starts empty until real club photos are uploaded. Membership, event registration, contact, and selection-check submissions are validated by the API. Event registration uses a public event ID and requires a published event with registration open; duplicate email/event registrations are blocked. Application, event registration, and contact success states show persistent confirmation references with copy controls.
+- **Admin Console:** Server-enforced Super Admin, Admin, and Member roles, account/session management, permission checks, audit history, paginated/searchable record lists, type-specific record statuses, and a Gallery editor with bulk upload, ordering, publication controls, and recoverable deletes. CSV exports remain complete and permission-checked. Admin status changes use optimistic UI with rollback on failure.
 - **Footer and content polish:** Static and Next.js shared footers use validated dashboard-configured social/community/newsletter destinations; unset destinations stay hidden. The newsletter link points to a hosted signup page and this site does not collect newsletter addresses. Shared navigation, page metadata, responsive loading/error/empty states, and branded 404/500 pages are included.
 - **Performance:** Short-lived Redis caching is limited to allowlisted public projections. Admin/private data and submissions are not cached. Images use WebP variants where available with original fallbacks, lazy loading, and reserved geometry. Server-side pagination bounds large record lists.
 - **Security:** Argon2id password verification, production TOTP for privileged users, HttpOnly/SameSite cookies, CSRF and exact-Origin checks, rate limits, server-side RBAC, validated uploads, parameterized ORM access, request limits, security headers/CSP, and restricted static-file paths.
@@ -110,15 +110,17 @@ The repository does not include a production host, domain, TLS certificate, prod
 
 ## API overview
 
-Migration `0009_registration_email_guards` adds a database uniqueness guard for concurrent event registrations. Public join/contact forms validate required fields server-side and use a hidden honeypot in addition to the configured request limits. Unknown HTML routes return a real 404 with the shared site styling rather than masquerading as the homepage.
+The current database migration head is `0012_gallery`; run `alembic upgrade head` before deploying. Migrations `0009`–`0012` add concurrent registration guards, recoverable-delete metadata, editable site content/version history, and Gallery tables. Public join/contact forms validate required fields server-side and use a hidden honeypot in addition to the configured request limits. Unknown HTML routes return a real 404 with the shared site styling rather than masquerading as the homepage.
 
 - `GET /api/health/live`, `GET /api/health/ready` (`/api/health` compatibility alias) — service liveness/readiness.
 - `GET /api/public/events`, `GET /api/public/content/{slug}` — public content.
 - `GET /api/public/site-settings` — configured, sanitized public footer destinations.
+- `GET /api/public/gallery/albums`, `GET /api/public/gallery/photos` — published-only Gallery browse/search; public image URLs are revalidated against live album/photo publication and recycle state.
 - `POST /api/public/memberships`, `/api/public/registrations`, `/api/public/contacts`, `/api/public/selection-check` — public forms and results check.
 - `/api/auth/*` — sign-in, session identity, and sign-out.
 - `/api/super-admin/*` — account/permission administration, view-as, Super Admin audit, and dashboard-managed footer destinations.
 - `/api/admin/*` — authorized dashboard records, exports, audit, and media.
+- `/api/admin/gallery/*` — permission-gated album/photo management, uploads, publication, and recoverable deletes.
 - `/api/member/*` — published workspace and owner-scoped drafts.
 - `GET /api/local/code-lab/status`, `WS /api/local/code-lab/run` — optional loopback-only local Docker runtimes for the legacy Code Lab; disabled in production.
 - `WS /api/local/ghost-terminal/session` — preserved standalone finite fictional stream; not used by the homepage and does not execute commands or code.
@@ -129,7 +131,7 @@ Interactive API documentation is available at `/docs` in development and test en
 
 `ADMIN_USERNAME` and `ADMIN_PASSWORD` identify the environment-managed Super Admin and belong only in the ignored local environment file or a production secret manager. Passwords must be at least 14 characters and are verified with Argon2id; existing PBKDF2 account hashes upgrade after successful login. Only the Super Admin can administer database-backed Admin and Member accounts; password resets, suspensions, and MFA resets revoke sessions. Super Admin view-as is visibly indicated and audited.
 
-Admin permissions are server-enforced and limited to allowlisted site-operation tasks. Admins cannot manage accounts, alter global security settings, or control deployments. Members have read-only published workspace access by default; optional draft permissions are limited to their own drafts. Members cannot gain Admin or Super Admin privileges. Migration `0002_rbac_accounts` adds these database-backed accounts and drafts; `0003_argon2id_password_hashes` widens the hash column; `0004_record_status_lifecycles` normalizes legacy statuses without deleting records; `0005_membership_email_guards` backfills normalized email reservations while preserving old duplicate rows; `0006_site_settings` adds the guarded singleton footer settings table; `0007_admin_totp_mfa` adds Admin MFA enrollment state; and `0008_backup_runs` adds idempotent backup task state. The local setup command above runs Alembic migrations.
+Admin permissions are server-enforced and limited to allowlisted site-operation tasks. Admins cannot manage accounts, alter global security settings, or control deployments. Members have read-only published workspace access by default; optional draft permissions are limited to their own drafts. Members cannot gain Admin or Super Admin privileges. Migration `0002_rbac_accounts` adds these database-backed accounts and drafts; `0003_argon2id_password_hashes` widens the hash column; `0004_record_status_lifecycles` normalizes legacy statuses without deleting records; `0005_membership_email_guards` backfills normalized email reservations while preserving old duplicate rows; `0006_site_settings` adds the guarded singleton footer settings table; `0007_admin_totp_mfa` adds Admin MFA enrollment state; `0008_backup_runs` adds idempotent backup task state; `0009_registration_email_guards` protects concurrent event registrations; `0010` adds recoverable-delete metadata; `0011` adds editable site content/version history; and `0012` adds Gallery tables. The local setup command above runs Alembic migrations.
 
 Cookie-authenticated writes require CSRF validation and an exact allowed `Origin`; login and public form submissions reject missing or untrusted origins. Cookies are `HttpOnly` and `SameSite=Strict`, and must use `Secure` in production. Production requires a valid server-managed `ADMIN_TOTP_SECRET` for the Super Admin and TOTP enrollment for Admin accounts; enrollment secrets must be shared through a separate trusted channel. Rate limits use Redis when configured and fail closed for protected limits. Production requires HTTPS, secret management, exact public origins, PostgreSQL, authenticated TLS Redis, and narrowly trusted proxy addresses. Review [`backend/.env.production.example`](backend/.env.production.example) and [`docs/DEPLOYMENT.md`](docs/DEPLOYMENT.md); no live production deployment or restore drill is claimed here.
 
@@ -161,6 +163,7 @@ The backend tests use isolated temporary SQLite storage, not the repository's `t
 - [Testing and CI](docs/TESTING.md)
 - [Security audit and hardening report](backend/docs/SECURITY_AUDIT.md)
 - [Deployment and recovery](docs/DEPLOYMENT.md)
+- [Gallery operations and deployment](docs/GALLERY.md)
 - [Code Lab behavior and privacy](docs/CODE_LAB.md)
 - [GHOST Terminal browser simulation](docs/GHOST_TERMINAL.md)
 

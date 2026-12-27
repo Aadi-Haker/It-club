@@ -6,5 +6,6 @@ export default function sitemap(): MetadataRoute.Sitemap {
   return [
     { url: siteUrl, changeFrequency: "weekly", priority: 1 },
     { url: `${siteUrl}/code-lab`, changeFrequency: "monthly", priority: 0.6 },
+    { url: `${siteUrl}/gallery.html`, changeFrequency: "weekly", priority: 0.7 },
   ];
 }

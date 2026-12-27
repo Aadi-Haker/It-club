@@ -695,6 +695,7 @@ body {
 .nav-links a[data-nav-theme="code-lab"] { --nav-color-dark: #b6ff00; --nav-color-light: #547500; }
 .nav-links a[data-nav-theme="team"] { --nav-color-dark: #9d6bff; --nav-color-light: #5930a8; }
 .nav-links a[data-nav-theme="results"] { --nav-color-dark: #ff3b5c; --nav-color-light: #ba1237; }
+.nav-links a[data-nav-theme="gallery"] { --nav-color-dark: #00ffd1; --nav-color-light: #007f68; }
 .nav-links a { --nav-color: var(--nav-color-dark); }
 [data-theme="light"] .nav-links a { --nav-color: var(--nav-color-light); }
 .nav-links::before {

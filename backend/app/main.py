@@ -1,12 +1,13 @@
 import os, secrets, hashlib, hmac, csv, io, json, math, time, ipaddress, re, zlib, base64, asyncio, logging, copy
 from collections import OrderedDict, deque
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path, PurePosixPath
-from threading import Lock
+from threading import BoundedSemaphore, Lock
 from typing import Optional, Literal
 from dataclasses import dataclass
 from uuid import uuid4
 from urllib.parse import urlsplit, quote
+from xml.sax.saxutils import escape as xml_escape
 from .settings import database_url_from_env
 
 from fastapi import FastAPI, Depends, HTTPException, Query, Request, Response, UploadFile, File, Body
@@ -22,7 +23,8 @@ from redis.exceptions import RedisError
 from sqlalchemy import create_engine, select, func, delete, or_
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import sessionmaker, Session
-from .models import AdminSession, Audit, BackupRun, Base, ContentVersion, MemberDraft, MembershipEmailGuard, RbacAccount, RecycleBinItem, Record, RegistrationEmailGuard, SiteSettings
+from .models import AdminSession, Audit, BackupRun, Base, ContentVersion, GalleryAlbum, GalleryPhoto, MemberDraft, MembershipEmailGuard, RbacAccount, RecycleBinItem, Record, RegistrationEmailGuard, SiteSettings
+from .gallery_images import GalleryImageError, MAX_GALLERY_UPLOAD_BYTES, process_gallery_image
 from .ghost_terminal_session import create_ghost_terminal_router
 from .code_lab_execution import router as code_lab_execution_router
 from .security_headers import api_content_security_policy, code_lab_worker_content_security_policy, legacy_content_security_policy, websocket_sources_for_origin
@@ -59,7 +61,7 @@ PUBLIC_EVENTS_CACHE_TTL_SECONDS=public_cache_ttl('PUBLIC_EVENTS_CACHE_TTL_SECOND
 PUBLIC_CONTENT_CACHE_TTL_SECONDS=public_cache_ttl('PUBLIC_CONTENT_CACHE_TTL_SECONDS',60)
 PUBLIC_SITE_SETTINGS_CACHE_TTL_SECONDS=public_cache_ttl('PUBLIC_SITE_SETTINGS_CACHE_TTL_SECONDS',60)
 SITE_ROOT=Path(os.getenv('SITE_ROOT',Path(__file__).resolve().parents[2])).resolve()
-PUBLIC_SITE_FILES={'404.html','500.html','admin-preview-bridge.js','code-lab-legacy.js','code-runner.html','code-runner.js','community.html','events.html','footer.css','footer.js','index.html','join.html','programs.html','projects.html','results.html','script.js','site-content.js','styles.css','team.html'}
+PUBLIC_SITE_FILES={'404.html','500.html','admin-preview-bridge.js','code-lab-legacy.js','code-runner.html','code-runner.js','community.html','events.html','footer.css','footer.js','gallery.css','gallery.html','gallery.js','index.html','join.html','programs.html','projects.html','results.html','script.js','site-content.js','sitemap.xml','styles.css','team.html'}
 PUBLIC_SITE_FILES.add('code-lab-worker.js')
 PUBLIC_SITE_FILES.add('ghost-terminal.js')
 PUBLIC_SITE_DIRECTORIES={'admin','assets'}
@@ -283,6 +285,7 @@ ADMIN_PERMISSION_OPTIONS=frozenset({
     'events:read','events:create','events:update','events:delete',
     'projects:read','projects:create','projects:update','projects:delete',
     'submissions:read','submissions:moderate','submissions:delete','media:read','media:upload','media:delete',
+    'gallery:read','gallery:upload','gallery:edit','gallery:delete','gallery:publish',
 })
 ADMIN_DEFAULT_PERMISSIONS=frozenset({
     'overview:read','content:read','content:create','content:update',
@@ -418,6 +421,9 @@ async def sanitized_validation_error(request:Request,error:RequestValidationErro
 
 MAX_MEDIA_UPLOAD_BYTES=5*1024*1024
 MAX_MEDIA_REQUEST_BYTES=MAX_MEDIA_UPLOAD_BYTES+64*1024
+MAX_GALLERY_UPLOAD_FILES=10
+MAX_GALLERY_REQUEST_BYTES=MAX_GALLERY_UPLOAD_FILES*(MAX_GALLERY_UPLOAD_BYTES+64*1024)
+GALLERY_IMAGE_PROCESS_SLOTS=BoundedSemaphore(2)
 MAX_API_REQUEST_BYTES=64*1024
 MAX_PUBLIC_FORM_REQUEST_BYTES=16*1024
 MAX_LOGIN_REQUEST_BYTES=4*1024
@@ -426,9 +432,14 @@ class MediaRequestSizeLimitMiddleware:
     def __init__(self, app): self.app=app
 
     async def __call__(self, scope, receive, send):
-        if scope['type']!='http' or scope['method']!='POST' or scope['path']!='/api/admin/media':
+        path=scope.get('path','')
+        is_gallery_upload=bool(re.fullmatch(r'/api/admin/gallery/albums/\d+/photos',path))
+        is_media_upload=path=='/api/admin/media'
+        if scope['type']!='http' or scope['method']!='POST' or not (is_media_upload or is_gallery_upload):
             await self.app(scope,receive,send)
             return
+        maximum_bytes=MAX_MEDIA_REQUEST_BYTES if is_media_upload else MAX_GALLERY_REQUEST_BYTES
+        maximum_message='Maximum upload size is 5 MB per file.' if is_media_upload else 'A gallery upload may contain at most 10 images of 5 MB each.'
 
         content_lengths=[value for name,value in scope.get('headers',[]) if name.lower()==b'content-length']
         if len(content_lengths)>1 or (content_lengths and not re.fullmatch(rb'[0-9]+',content_lengths[0])):
@@ -437,9 +448,9 @@ class MediaRequestSizeLimitMiddleware:
             return
         if content_lengths:
             declared_length=content_lengths[0].lstrip(b'0') or b'0'
-            maximum_length=str(MAX_MEDIA_REQUEST_BYTES).encode()
+            maximum_length=str(maximum_bytes).encode()
             if len(declared_length)>len(maximum_length) or (len(declared_length)==len(maximum_length) and declared_length>maximum_length):
-                response=JSONResponse({'detail':'Maximum upload size is 5 MB'},status_code=413)
+                response=JSONResponse({'detail':maximum_message},status_code=413)
                 await response(scope,receive,send)
                 return
 
@@ -450,12 +461,12 @@ class MediaRequestSizeLimitMiddleware:
             message=await receive()
             if message['type']=='http.request':
                 bytes_received+=len(message.get('body',b''))
-                if bytes_received>MAX_MEDIA_REQUEST_BYTES: raise MediaRequestTooLarge
+                if bytes_received>maximum_bytes: raise MediaRequestTooLarge
             return message
 
         try: await self.app(scope,receive_with_limit,send)
         except MediaRequestTooLarge:
-            response=JSONResponse({'detail':'Maximum upload size is 5 MB'},status_code=413)
+            response=JSONResponse({'detail':maximum_message},status_code=413)
             await response(scope,receive,send)
 
 
@@ -473,7 +484,8 @@ class ApiRequestSizeLimitMiddleware:
     def __init__(self, app): self.app=app
 
     async def __call__(self, scope, receive, send):
-        if scope['type']!='http' or scope['method'] not in {'POST','PATCH','PUT'} or not scope['path'].startswith('/api/') or scope['path']=='/api/admin/media':
+        is_gallery_upload=bool(re.fullmatch(r'/api/admin/gallery/albums/\d+/photos',scope.get('path','')))
+        if scope['type']!='http' or scope['method'] not in {'POST','PATCH','PUT'} or not scope['path'].startswith('/api/') or scope['path']=='/api/admin/media' or is_gallery_upload:
             await self.app(scope,receive,send)
             return
 
@@ -629,6 +641,25 @@ class SiteSettingsUpdate(BaseModel):
     discord_url:Optional[str]=Field(default=None,max_length=2048)
     newsletter_url:Optional[str]=Field(default=None,max_length=2048)
 class SiteContentInput(BaseModel): content:dict
+class GalleryAlbumCreate(BaseModel):
+    title:str=Field(min_length=1,max_length=160)
+    category:Literal['event','workshop','club-moments']='event'
+    description:str=Field(default='',max_length=2000)
+    album_date:Optional[date]=None
+    sort_order:int=Field(default=0,ge=-10000,le=10000)
+class GalleryAlbumUpdate(BaseModel):
+    title:Optional[str]=Field(default=None,min_length=1,max_length=160)
+    category:Optional[Literal['event','workshop','club-moments']]=None
+    description:Optional[str]=Field(default=None,max_length=2000)
+    album_date:Optional[date]=None
+    sort_order:Optional[int]=Field(default=None,ge=-10000,le=10000)
+    cover_photo_id:Optional[int]=None
+    published:Optional[bool]=None
+class GalleryPhotoUpdate(BaseModel):
+    caption:Optional[str]=Field(default=None,max_length=500)
+    photo_date:Optional[date]=None
+    sort_order:Optional[int]=Field(default=None,ge=-10000,le=10000)
+    published:Optional[bool]=None
 
 @app.get('/api/health/live')
 def liveness():
@@ -1000,12 +1031,13 @@ def empty_recycle_bin(body:EmptyRecycleBinInput,request:Request,user:Principal=D
     ensure_super_admin(user); csrf(request)
     if body.confirmation!='EMPTY RECYCLE BIN': raise HTTPException(422,'Type EMPTY RECYCLE BIN to confirm permanent deletion.')
     items=s.scalars(select(RecycleBinItem).order_by(RecycleBinItem.id)).all()
-    item_order={'draft':0,'record':1,'media':2,'site-content':3,'site-content-field':3,'account':4}
+    item_order={'draft':0,'record':1,'gallery_photo':2,'media':3,'gallery_album':4,'site-content':5,'site-content-field':5,'account':6}
     items.sort(key=lambda item:(item_order.get(item.item_type,4),item.id))
     media_paths=[]
     for item in items:
         path=purge_recycle_item(s,item)
-        if path: media_paths.append(path)
+        if isinstance(path,list): media_paths.extend(path)
+        elif path: media_paths.append(path)
     actor=audit_actor(user.account_id)
     audit(s,actor,'clear','recycle_bin','',f'{len(items)} recycle-bin items permanently deleted',role=user.role,page='/admin/recycle-bin',commit=False)
     s.commit()
@@ -1070,6 +1102,29 @@ def restore_recycle_item(item_id:int,request:Request,user:Principal=Depends(curr
             if active_path.exists(): raise HTTPException(409,'A media file with this name already exists')
             os.replace(str(trash_path),str(active_path))
             media_move=(active_path,trash_path)
+        elif item_type=='gallery_photo':
+            photo=s.get(GalleryPhoto,int(item.item_id))
+            if not photo: raise HTTPException(404,'Gallery photo no longer exists')
+            album=s.get(GalleryAlbum,photo.album_id)
+            if not album or album.deleted_at is not None: raise HTTPException(409,'Restore the owning Gallery album first.')
+            paths=[gallery_file_path(photo.filename),gallery_file_path(photo.thumbnail_filename)]
+            if any(not path or not path.is_file() for path in paths): raise HTTPException(404,'Gallery image files are missing.')
+            photo.deleted_at=None; photo.deleted_by=None
+        elif item_type=='gallery_album':
+            album=s.get(GalleryAlbum,int(item.item_id))
+            if not album: raise HTTPException(404,'Gallery album no longer exists')
+            snapshot=item.snapshot if isinstance(item.snapshot,dict) else {}
+            photo_ids=snapshot.get('active_photo_ids',[])
+            if not isinstance(photo_ids,list) or any(type(photo_id) is not int for photo_id in photo_ids):
+                raise HTTPException(409,'This Gallery album cannot be restored safely.')
+            photos=s.scalars(select(GalleryPhoto).where(GalleryPhoto.id.in_(photo_ids),GalleryPhoto.album_id==album.id)).all() if photo_ids else []
+            if len(photos)!=len(set(photo_ids)):
+                raise HTTPException(409,'One or more Gallery photos are no longer available.')
+            files=[gallery_file_path(name) for photo in photos for name in (photo.filename,photo.thumbnail_filename)]
+            if any(not path or not path.is_file() for path in files): raise HTTPException(404,'Gallery image files are missing.')
+            album.deleted_at=None; album.deleted_by=None
+            for photo in photos:
+                photo.deleted_at=None; photo.deleted_by=None
         else: raise HTTPException(409,'This recycle-bin item type cannot be restored')
         s.delete(item)
         audit(s,actor,'restore',item_type,item_reference,role=user.role,page='/admin/recycle-bin',commit=False)
@@ -1116,6 +1171,25 @@ def purge_recycle_item(s,item):
     elif item_type=='media':
         root,trash,trash_path=recycle_media_path(item_id)
         if trash_path.is_file(): media_path=str(trash_path)
+    elif item_type=='gallery_photo':
+        photo=s.get(GalleryPhoto,int(item_id))
+        if photo:
+            media_path=[str(path) for name in (photo.filename,photo.thumbnail_filename)
+                        if (path:=gallery_file_path(name)) is not None and path.is_file()]
+            album=s.get(GalleryAlbum,photo.album_id)
+            if album and album.cover_photo_id==photo.id: album.cover_photo_id=None
+            s.delete(photo)
+    elif item_type=='gallery_album':
+        album=s.get(GalleryAlbum,int(item_id))
+        if album:
+            photos=s.scalars(select(GalleryPhoto).where(GalleryPhoto.album_id==album.id)).all()
+            photo_ids=[photo.id for photo in photos]
+            media_path=[str(path) for photo in photos for name in (photo.filename,photo.thumbnail_filename)
+                        if (path:=gallery_file_path(name)) is not None and path.is_file()]
+            if photo_ids:
+                s.execute(delete(RecycleBinItem).where(RecycleBinItem.item_type=='gallery_photo',RecycleBinItem.item_id.in_(map(str,photo_ids))))
+            for photo in photos: s.delete(photo)
+            s.delete(album)
     elif item_type in {'site-content','site-content-field'}:
         pass
     else: raise HTTPException(409,'This recycle-bin item type cannot be permanently deleted')
@@ -1131,8 +1205,9 @@ def permanently_delete_recycle_item(item_id:int,request:Request,user:Principal=D
     media_path=purge_recycle_item(s,item)
     audit(s,audit_actor(user.account_id),'delete_forever',item_type,item_reference,role=user.role,page='/admin/recycle-bin',commit=False)
     s.commit()
-    if media_path:
-        try: os.remove(media_path)
+    media_paths=media_path if isinstance(media_path,list) else [media_path] if media_path else []
+    for path in media_paths:
+        try: os.remove(path)
         except FileNotFoundError: pass
     return {'deleted_forever':True,'type':item_type,'reference':item_reference}
 
@@ -1301,6 +1376,7 @@ SITE_CONTENT_DEFAULTS={
         {'label':'Code Lab','href':'programs.html','visible':True},
         {'label':'Team','href':'team.html','visible':True},
         {'label':'Results','href':'results.html','visible':True},
+        {'label':'Gallery','href':'gallery.html','visible':True},
     ],
     'join_cta':{'label':'Become a Member','href':'join.html'},
     'theme':{'accent':'#38bdf8','accent_secondary':'#8b5cf6','background':'#07090f'},
@@ -1313,6 +1389,7 @@ SITE_CONTENT_DEFAULTS={
         'results':{'title':'Results — IT Club','description':'Verified IT Club competition results, event highlights, and project milestones.'},
         'programs':{'title':'Code Lab — IT Club','description':'Practice Python, JavaScript, and TypeScript in the CCRC IT Club browser-isolated Code Lab.'},
         'community':{'title':'Developer Community — IT club','description':'Join the IT Club developer community to connect, learn, and build together.'},
+        'gallery':{'title':'Gallery — IT Club','description':'Browse published photos from CCRC IT Club events, workshops, and club moments.'},
     },
     'pages':{
         'home':{
@@ -1365,6 +1442,7 @@ SITE_CONTENT_DEFAULTS={
         },
         'programs':{'hero_title':'IT Club Code Lab','hero_summary':'Practice programming in a safe, browser-isolated workspace. Python, JavaScript, and TypeScript run locally; no code or input is sent to a remote compiler.'},
         'community':{'hero_title':'Developer Community','hero_summary':'Connect, learn, and build with the student developer community at CCRC IT Club.'},
+        'gallery':{'hero_title':'Club Gallery','hero_summary':'Moments from our events, workshops, and community.'},
     },
     'footer':{
         'description':'Fostering a culture of innovation and excellence in computer science at CCRC. Join us to transform ideas into reality.',
@@ -1377,6 +1455,7 @@ SITE_CONTENT_DEFAULTS={
             {'label':'Events','href':'events.html','visible':True},
             {'label':'Our Team','href':'team.html','visible':True},
             {'label':'Join Club','href':'join.html','visible':True},
+            {'label':'Gallery','href':'gallery.html','visible':True},
         ],
     },
     'announcements':[],
@@ -1385,7 +1464,7 @@ SITE_CONTENT_DEFAULTS={
 def validate_site_href(value):
     if not isinstance(value,str) or len(value)>2048 or any(ord(char)<32 for char in value): raise HTTPException(422,'Website links must be short, safe URLs.')
     value=value.strip()
-    if re.fullmatch(r'/?(?:index|events|projects|programs|team|results|join|community)\.html(?:#[A-Za-z0-9_-]+)?',value) or re.fullmatch(r'#[A-Za-z0-9_-]+',value): return value
+    if re.fullmatch(r'/?(?:index|events|projects|programs|team|results|join|community|gallery)\.html(?:#[A-Za-z0-9_-]+)?',value) or re.fullmatch(r'#[A-Za-z0-9_-]+',value): return value
     try: parsed=urlsplit(value); parsed.port
     except ValueError: raise HTTPException(422,'Website links must be safe HTTPS or internal page URLs.')
     if parsed.scheme=='https' and parsed.hostname and not parsed.username and not parsed.password and not parsed.fragment.startswith('javascript:'): return value
@@ -1396,6 +1475,33 @@ def validate_site_image(value):
     if value.startswith('/assets/') or value.startswith('assets/'): return validate_public_media_reference(value,'url')
     if value.startswith('/api/public/media/'): return validate_public_media_reference(value,'url')
     raise HTTPException(422,'Public images must use a supported asset path.')
+
+def ensure_gallery_site_links(content):
+    navigation=content.get('navigation')
+    if not isinstance(navigation,list):
+        navigation=[]
+        content['navigation']=navigation
+    nav_link=next((item for item in navigation if isinstance(item,dict) and item.get('href') in {'gallery.html','/gallery.html'}),None)
+    if nav_link is None:
+        if len(navigation)>=80: navigation.pop()
+        navigation.append({'label':'Gallery','href':'gallery.html','visible':True})
+    else:
+        nav_link.update(label='Gallery',href='gallery.html',visible=True)
+    footer=content.get('footer')
+    if not isinstance(footer,dict):
+        footer={}
+        content['footer']=footer
+    links=footer.get('links')
+    if not isinstance(links,list):
+        links=[]
+        footer['links']=links
+    footer_link=next((item for item in links if isinstance(item,dict) and item.get('href') in {'gallery.html','/gallery.html'}),None)
+    if footer_link is None:
+        if len(links)>=80: links.pop()
+        links.append({'label':'Gallery','href':'gallery.html','visible':True})
+    else:
+        footer_link.update(label='Gallery',href='gallery.html',visible=True)
+    return content
 
 def validate_site_content(payload):
     if not isinstance(payload,dict) or len(json.dumps(payload,ensure_ascii=False))>80000: raise HTTPException(422,'Site content must be a JSON object smaller than 80 KB.')
@@ -1431,7 +1537,7 @@ def validate_site_content(payload):
     validated={key:clean(payload[key],template,key) if key in payload else copy.deepcopy(template) for key,template in SITE_CONTENT_DEFAULTS.items()}
     for item in validated['announcements']:
         if item['visible'] and not item['title'].strip(): raise HTTPException(422,'Visible announcements need a title.')
-    return validated
+    return ensure_gallery_site_links(validated)
 
 def site_content_values(settings):
     if not settings or not isinstance(settings.site_content,dict): return copy.deepcopy(SITE_CONTENT_DEFAULTS)
@@ -2212,6 +2318,273 @@ def public_content_media(filename:str,s:Session=Depends(db)):
     if os.path.dirname(path)!=root or not os.path.isfile(path): raise HTTPException(404,'Media not found')
     return FileResponse(path,media_type=media_types[match.group(2)],headers={'Cache-Control':'public, max-age=60','X-Content-Type-Options':'nosniff'})
 
+GALLERY_CATEGORIES={'event':'Events','workshop':'Workshops','club-moments':'Club moments'}
+GALLERY_FILENAME_PATTERN=re.compile(r'[0-9a-f]{32}\.webp\Z')
+
+def gallery_file_path(filename):
+    if not isinstance(filename,str) or not GALLERY_FILENAME_PATTERN.fullmatch(filename): return None
+    root=Path(media_root()).resolve()
+    path=(root/filename).resolve()
+    return path if path.parent==root else None
+
+def gallery_photo_payload(photo,album,public=True):
+    prefix='/api/public/gallery/photos' if public else '/api/admin/gallery/photos'
+    result={
+        'id':photo.id,'album_id':album.id,'album_title':album.title,'album_slug':album.slug,
+        'category':album.category,'caption':photo.caption,'date':(photo.photo_date or album.album_date).isoformat() if photo.photo_date or album.album_date else None,
+        'width':photo.width,'height':photo.height,'src':f'{prefix}/{photo.id}/image',
+        'thumbnail':f'{prefix}/{photo.id}/thumbnail','published':photo.published,
+    }
+    if not public: result['photo_date']=photo.photo_date.isoformat() if photo.photo_date else ''
+    return result
+
+def gallery_album_payload(s,album,public=False):
+    filters=[GalleryPhoto.album_id==album.id,GalleryPhoto.deleted_at.is_(None)]
+    if public: filters.append(GalleryPhoto.published.is_(True))
+    photo_count=s.scalar(select(func.count()).select_from(GalleryPhoto).where(*filters)) or 0
+    cover=s.get(GalleryPhoto,album.cover_photo_id) if album.cover_photo_id else None
+    if not cover or cover.album_id!=album.id or cover.deleted_at is not None or (public and not cover.published):
+        cover=s.scalar(select(GalleryPhoto).where(*filters).order_by(GalleryPhoto.sort_order,GalleryPhoto.id).limit(1))
+    cover_url=f'/api/public/gallery/photos/{cover.id}/thumbnail' if public and cover else f'/api/admin/gallery/photos/{cover.id}/thumbnail' if cover else ''
+    result={
+        'id':album.id,'title':album.title,'slug':album.slug,'category':album.category,
+        'description':album.description,'album_date':album.album_date.isoformat() if album.album_date else None,
+        'sort_order':album.sort_order,'published':album.published,'cover_photo_id':cover.id if cover else None,
+        'cover_url':cover_url,'photo_count':photo_count,
+    }
+    if not public:
+        result['created_at']=album.created_at.isoformat()
+        result['updated_at']=album.updated_at.isoformat()
+    return result
+
+def gallery_text(value,limit,field,allow_newlines=False):
+    if not isinstance(value,str): raise HTTPException(422,f'{field} must be plain text.')
+    value=value.strip()
+    if len(value)>limit or any(ord(character)<32 and character not in ('\n\t' if allow_newlines else '') for character in value):
+        raise HTTPException(422,f'{field} contains unsupported characters or is too long.')
+    return value
+
+def gallery_slug(title,s):
+    base=re.sub(r'[^a-z0-9]+','-',title.casefold()).strip('-')[:160] or f'album-{uuid4().hex[:8]}'
+    slug=base
+    suffix=2
+    while s.scalar(select(GalleryAlbum.id).where(GalleryAlbum.slug==slug)) is not None:
+        suffix_text=f'-{suffix}'
+        slug=f'{base[:180-len(suffix_text)]}{suffix_text}'
+        suffix+=1
+    return slug
+
+@app.get('/api/public/gallery/albums')
+def public_gallery_albums(response:Response,s:Session=Depends(db)):
+    response.headers['Cache-Control']='no-store'
+    albums=s.scalars(select(GalleryAlbum).where(GalleryAlbum.published.is_(True),GalleryAlbum.deleted_at.is_(None))
+                     .order_by(GalleryAlbum.sort_order,GalleryAlbum.album_date.desc(),GalleryAlbum.id.desc()).limit(500)).all()
+    return [gallery_album_payload(s,album,public=True) for album in albums]
+
+@app.get('/api/public/gallery/photos')
+def public_gallery_photos(response:Response,page:int=Query(default=1,ge=1,le=100000),page_size:int=Query(default=24,ge=1,le=60),
+                         album_id:Optional[int]=Query(default=None,ge=1),search:Optional[str]=Query(default=None,max_length=120),
+                         s:Session=Depends(db)):
+    response.headers['Cache-Control']='no-store'
+    filters=[GalleryPhoto.published.is_(True),GalleryPhoto.deleted_at.is_(None),GalleryAlbum.published.is_(True),GalleryAlbum.deleted_at.is_(None)]
+    if album_id is not None: filters.append(GalleryPhoto.album_id==album_id)
+    term=(search or '').strip().casefold()
+    if term:
+        escaped=term.replace('\\','\\\\').replace('%','\\%').replace('_','\\_')
+        pattern=f'%{escaped}%'
+        filters.append(or_(func.lower(GalleryPhoto.caption).like(pattern,escape='\\'),
+                           func.lower(GalleryAlbum.title).like(pattern,escape='\\'),
+                           func.lower(GalleryAlbum.description).like(pattern,escape='\\')))
+    total=s.scalar(select(func.count()).select_from(GalleryPhoto).join(GalleryAlbum,GalleryAlbum.id==GalleryPhoto.album_id).where(*filters)) or 0
+    rows=s.execute(select(GalleryPhoto,GalleryAlbum).join(GalleryAlbum,GalleryAlbum.id==GalleryPhoto.album_id).where(*filters)
+                   .order_by(GalleryAlbum.sort_order,GalleryAlbum.album_date.desc(),GalleryPhoto.sort_order,GalleryPhoto.id)
+                   .offset((page-1)*page_size).limit(page_size)).all()
+    return {'items':[gallery_photo_payload(photo,album) for photo,album in rows],
+            'total':total,'page':page,'page_size':page_size,'pages':math.ceil(total/page_size)}
+
+@app.get('/api/public/gallery/photos/{photo_id}/{variant}')
+def public_gallery_photo_file(photo_id:int,variant:Literal['image','thumbnail'],s:Session=Depends(db)):
+    row=s.execute(select(GalleryPhoto,GalleryAlbum).join(GalleryAlbum,GalleryAlbum.id==GalleryPhoto.album_id)
+                  .where(GalleryPhoto.id==photo_id,GalleryPhoto.deleted_at.is_(None),GalleryPhoto.published.is_(True),
+                         GalleryAlbum.deleted_at.is_(None),GalleryAlbum.published.is_(True))).first()
+    if not row: raise HTTPException(404,'Gallery photo not found')
+    photo,album=row
+    filename=photo.filename if variant=='image' else photo.thumbnail_filename
+    path=gallery_file_path(filename)
+    if not path or not path.is_file(): raise HTTPException(404,'Gallery photo not found')
+    return FileResponse(path,media_type='image/webp',headers={'Cache-Control':'no-store','X-Content-Type-Options':'nosniff'})
+
+@app.get('/api/admin/gallery/albums')
+def admin_gallery_albums(user:Principal=Depends(current_admin),s:Session=Depends(db)):
+    require_permission(user,'gallery:read')
+    albums=s.scalars(select(GalleryAlbum).where(GalleryAlbum.deleted_at.is_(None))
+                     .order_by(GalleryAlbum.sort_order,GalleryAlbum.album_date.desc(),GalleryAlbum.id.desc()).limit(500)).all()
+    return [gallery_album_payload(s,album) for album in albums]
+
+@app.post('/api/admin/gallery/albums',status_code=201)
+def create_gallery_album(body:GalleryAlbumCreate,request:Request,user:Principal=Depends(current_admin),s:Session=Depends(db)):
+    require_permission(user,'gallery:edit'); csrf(request)
+    title=gallery_text(body.title,160,'Album title')
+    if not title: raise HTTPException(422,'Album title is required.')
+    album=GalleryAlbum(title=title,slug=gallery_slug(title,s),category=body.category,
+                       description=gallery_text(body.description,2000,'Description',allow_newlines=True),
+                       album_date=body.album_date,sort_order=body.sort_order,published=False)
+    s.add(album); s.flush()
+    audit(s,audit_actor(user.account_id),'create','gallery_album',album.id,role=user.role,page='/admin/gallery',commit=False)
+    s.commit(); s.refresh(album)
+    return gallery_album_payload(s,album)
+
+@app.patch('/api/admin/gallery/albums/{album_id}')
+def update_gallery_album(album_id:int,body:GalleryAlbumUpdate,request:Request,user:Principal=Depends(current_admin),s:Session=Depends(db)):
+    csrf(request)
+    album=s.scalar(select(GalleryAlbum).where(GalleryAlbum.id==album_id,GalleryAlbum.deleted_at.is_(None)))
+    if not album: raise HTTPException(404,'Gallery album not found')
+    fields=provided_fields(body)
+    if not fields: raise HTTPException(422,'Provide at least one album field to update.')
+    if fields-{'published'}: require_permission(user,'gallery:edit')
+    if 'published' in fields:
+        require_permission(user,'gallery:publish')
+        if body.published is None: raise HTTPException(422,'Published must be true or false.')
+    for field in ('title','category','description','album_date','sort_order'):
+        if field not in fields: continue
+        value=getattr(body,field)
+        if field=='title':
+            value=gallery_text(value,160,'Album title')
+            if not value: raise HTTPException(422,'Album title is required.')
+        elif field=='description': value=gallery_text(value,2000,'Description',allow_newlines=True)
+        elif field in {'category','sort_order'} and value is None: raise HTTPException(422,f'{field.replace("_"," ").title()} cannot be empty.')
+        setattr(album,field,value)
+    if 'cover_photo_id' in fields:
+        cover_id=body.cover_photo_id
+        if cover_id is not None:
+            cover=s.scalar(select(GalleryPhoto).where(GalleryPhoto.id==cover_id,GalleryPhoto.album_id==album.id,GalleryPhoto.deleted_at.is_(None)))
+            if not cover: raise HTTPException(422,'Choose an active photo from this album as its cover.')
+        album.cover_photo_id=cover_id
+    if 'published' in fields: album.published=body.published
+    album.updated_at=datetime.now(timezone.utc)
+    action='publish' if 'published' in fields and body.published else 'unpublish' if 'published' in fields else 'reorder' if fields=={'sort_order'} else 'update'
+    s.commit()
+    audit(s,audit_actor(user.account_id),action,'gallery_album',album.id,role=user.role,page='/admin/gallery')
+    return gallery_album_payload(s,album)
+
+@app.get('/api/admin/gallery/albums/{album_id}/photos')
+def admin_gallery_album_photos(album_id:int,user:Principal=Depends(current_admin),s:Session=Depends(db)):
+    require_permission(user,'gallery:read')
+    album=s.scalar(select(GalleryAlbum).where(GalleryAlbum.id==album_id,GalleryAlbum.deleted_at.is_(None)))
+    if not album: raise HTTPException(404,'Gallery album not found')
+    photos=s.scalars(select(GalleryPhoto).where(GalleryPhoto.album_id==album.id,GalleryPhoto.deleted_at.is_(None))
+                     .order_by(GalleryPhoto.sort_order,GalleryPhoto.id).limit(1000)).all()
+    return [gallery_photo_payload(photo,album,public=False) for photo in photos]
+
+@app.post('/api/admin/gallery/albums/{album_id}/photos',status_code=201,
+          dependencies=[rate_limit_dependency('gallery-upload',10,60)])
+def upload_gallery_photos(album_id:int,request:Request,files:list[UploadFile]=File(...),
+                          user:Principal=Depends(current_admin),s:Session=Depends(db)):
+    require_permission(user,'gallery:upload'); csrf(request)
+    album=s.scalar(select(GalleryAlbum).where(GalleryAlbum.id==album_id,GalleryAlbum.deleted_at.is_(None)))
+    if not album: raise HTTPException(404,'Gallery album not found')
+    if not files or len(files)>MAX_GALLERY_UPLOAD_FILES:
+        raise HTTPException(413,'Upload between 1 and 10 images per batch.')
+    root=Path(media_root())
+    root.mkdir(mode=0o750,parents=True,exist_ok=True)
+    written=[]
+    try:
+        processed=[]
+        for file in files:
+            data=file.file.read(MAX_GALLERY_UPLOAD_BYTES+1)
+            if len(data)>MAX_GALLERY_UPLOAD_BYTES: raise HTTPException(413,'Each image must be smaller than 5 MB.')
+            try:
+                with GALLERY_IMAGE_PROCESS_SLOTS:
+                    original,thumbnail,width,height=process_gallery_image(data)
+            except GalleryImageError as error: raise HTTPException(415,str(error))
+            original_name=uuid4().hex+'.webp'; thumbnail_name=uuid4().hex+'.webp'
+            for name,image_data in ((original_name,original),(thumbnail_name,thumbnail)):
+                path=gallery_file_path(name)
+                with path.open('xb') as image_file:
+                    written.append(path)
+                    image_file.write(image_data)
+            processed.append((original_name,thumbnail_name,width,height))
+        created=[]
+        current_order=s.scalar(select(func.max(GalleryPhoto.sort_order)).where(GalleryPhoto.album_id==album.id,GalleryPhoto.deleted_at.is_(None)))
+        for index,(original_name,thumbnail_name,width,height) in enumerate(processed):
+            photo=GalleryPhoto(album_id=album.id,filename=original_name,thumbnail_filename=thumbnail_name,
+                               width=width,height=height,caption='',sort_order=(current_order or -1)+index+1,published=False)
+            s.add(photo); created.append(photo)
+        s.flush()
+        for photo in created:
+            audit(s,audit_actor(user.account_id),'upload','gallery_photo',photo.id,role=user.role,page='/admin/gallery',commit=False)
+        s.commit()
+        return {'items':[gallery_photo_payload(photo,album,public=False) for photo in created]}
+    except Exception:
+        s.rollback()
+        for path in written:
+            try: path.unlink(missing_ok=True)
+            except OSError: pass
+        raise
+
+@app.patch('/api/admin/gallery/photos/{photo_id}')
+def update_gallery_photo(photo_id:int,body:GalleryPhotoUpdate,request:Request,user:Principal=Depends(current_admin),s:Session=Depends(db)):
+    csrf(request)
+    photo=s.scalar(select(GalleryPhoto).where(GalleryPhoto.id==photo_id,GalleryPhoto.deleted_at.is_(None)))
+    if not photo: raise HTTPException(404,'Gallery photo not found')
+    album=s.scalar(select(GalleryAlbum).where(GalleryAlbum.id==photo.album_id,GalleryAlbum.deleted_at.is_(None)))
+    if not album: raise HTTPException(404,'Gallery photo not found')
+    fields=provided_fields(body)
+    if not fields: raise HTTPException(422,'Provide at least one photo field to update.')
+    if fields-{'published'}: require_permission(user,'gallery:edit')
+    if 'published' in fields:
+        require_permission(user,'gallery:publish')
+        if body.published is None: raise HTTPException(422,'Published must be true or false.')
+    if 'caption' in fields: photo.caption=gallery_text(body.caption or '',500,'Caption')
+    if 'photo_date' in fields: photo.photo_date=body.photo_date
+    if 'sort_order' in fields:
+        if body.sort_order is None: raise HTTPException(422,'Sort order must be a whole number.')
+        photo.sort_order=body.sort_order
+    if 'published' in fields: photo.published=body.published
+    action='publish' if 'published' in fields and body.published else 'unpublish' if 'published' in fields else 'reorder' if fields=={'sort_order'} else 'update'
+    s.commit()
+    audit(s,audit_actor(user.account_id),action,'gallery_photo',photo.id,role=user.role,page='/admin/gallery')
+    return gallery_photo_payload(photo,album,public=False)
+
+@app.delete('/api/admin/gallery/photos/{photo_id}')
+def delete_gallery_photo(photo_id:int,request:Request,user:Principal=Depends(current_admin),s:Session=Depends(db)):
+    require_permission(user,'gallery:delete'); csrf(request)
+    photo=s.scalar(select(GalleryPhoto).where(GalleryPhoto.id==photo_id,GalleryPhoto.deleted_at.is_(None)))
+    if not photo: raise HTTPException(404,'Gallery photo not found')
+    actor=audit_actor(user.account_id); now=datetime.now(timezone.utc)
+    photo.deleted_at=now; photo.deleted_by=actor
+    recycle_item(s,'gallery_photo',photo.id,photo.caption or f'Photo #{photo.id}',actor,{'album_id':photo.album_id},now)
+    audit(s,actor,'delete','gallery_photo',photo.id,role=user.role,page='/admin/gallery',commit=False)
+    s.commit()
+    return {'deleted':True,'recoverable':True,'photo_id':photo.id}
+
+@app.delete('/api/admin/gallery/albums/{album_id}')
+def delete_gallery_album(album_id:int,request:Request,user:Principal=Depends(current_admin),s:Session=Depends(db)):
+    require_permission(user,'gallery:delete'); csrf(request)
+    album=s.scalar(select(GalleryAlbum).where(GalleryAlbum.id==album_id,GalleryAlbum.deleted_at.is_(None)))
+    if not album: raise HTTPException(404,'Gallery album not found')
+    now=datetime.now(timezone.utc); actor=audit_actor(user.account_id)
+    active_photo_ids=[]
+    photos=s.scalars(select(GalleryPhoto).where(GalleryPhoto.album_id==album.id,GalleryPhoto.deleted_at.is_(None))).all()
+    for photo in photos:
+        active_photo_ids.append(photo.id); photo.deleted_at=now; photo.deleted_by=actor
+    album.deleted_at=now; album.deleted_by=actor
+    recycle_item(s,'gallery_album',album.id,album.title,actor,{'active_photo_ids':active_photo_ids},now)
+    audit(s,actor,'delete','gallery_album',album.id,role=user.role,page='/admin/gallery',commit=False)
+    s.commit()
+    return {'deleted':True,'recoverable':True,'album_id':album.id}
+
+@app.get('/api/admin/gallery/photos/{photo_id}/{variant}')
+def admin_gallery_photo_file(photo_id:int,variant:Literal['image','thumbnail'],user:Principal=Depends(current_admin),s:Session=Depends(db)):
+    require_permission(user,'gallery:read')
+    photo=s.scalar(select(GalleryPhoto).where(GalleryPhoto.id==photo_id,GalleryPhoto.deleted_at.is_(None)))
+    if not photo: raise HTTPException(404,'Gallery photo not found')
+    album=s.scalar(select(GalleryAlbum).where(GalleryAlbum.id==photo.album_id,GalleryAlbum.deleted_at.is_(None)))
+    if not album: raise HTTPException(404,'Gallery photo not found')
+    path=gallery_file_path(photo.filename if variant=='image' else photo.thumbnail_filename)
+    if not path or not path.is_file(): raise HTTPException(404,'Gallery photo not found')
+    return FileResponse(path,media_type='image/webp',headers={'Cache-Control':'private, no-store','X-Content-Type-Options':'nosniff'})
+
 ADMIN_PREVIEW_TEMPLATES={'index.html','events.html','projects.html','team.html'}
 @app.get('/admin/preview/{page}',include_in_schema=False)
 def admin_preview_page(page:str,user:Principal=Depends(current_admin)):
@@ -2288,6 +2661,7 @@ async def security_headers(request:Request,call_next):
     monaco_editor=request.url.path=='/programs.html'
     legacy_code_lab=request.url.path in {'/programs.html','/code-runner.html'}
     admin_preview=request.url.path in {f'/admin/preview/{page}' for page in ADMIN_PREVIEW_TEMPLATES}
+    admin_gallery=request.url.path in {'/admin','/admin/','/admin/index.html'}
     response.headers['X-Frame-Options']='SAMEORIGIN' if sandbox_runner or admin_preview else 'DENY'
     response.headers['Permissions-Policy']='camera=(), microphone=(), geolocation=()'
     if legacy_code_lab:
@@ -2310,7 +2684,7 @@ async def security_headers(request:Request,call_next):
         if isinstance(content,bytes):
             websocket_sources=() if sandbox_runner else websocket_sources_for_origin(str(request.base_url),APP_ENV!='production')
             response.headers['Content-Security-Policy']=legacy_content_security_policy(
-                content,sandbox_runner,websocket_sources,monaco_editor,admin_preview,str(request.base_url).rstrip('/')
+                content,sandbox_runner,websocket_sources,monaco_editor,admin_preview,str(request.base_url).rstrip('/'),admin_gallery
             )
     else:
         response.headers['Content-Security-Policy']=api_content_security_policy()
@@ -2318,6 +2692,21 @@ async def security_headers(request:Request,call_next):
         response.headers['Cache-Control']='private, no-store'
     if APP_ENV=='production': response.headers['Strict-Transport-Security']='max-age=31536000'
     return response
+
+@app.get('/sitemap.xml',include_in_schema=False)
+def public_sitemap(request:Request):
+    configured=os.getenv('PUBLIC_SITE_URL','').strip()
+    base=configured or (cors_origins[0] if APP_ENV=='production' else str(request.base_url).rstrip('/'))
+    try: parsed=urlsplit(base); parsed.port
+    except ValueError: raise HTTPException(500,'PUBLIC_SITE_URL must be a valid public origin.')
+    if (parsed.scheme not in {'http','https'} or not parsed.netloc or not parsed.hostname or parsed.username or parsed.password
+            or parsed.path not in ('','/') or parsed.query or parsed.fragment or (APP_ENV=='production' and parsed.scheme!='https')):
+        raise HTTPException(500,'PUBLIC_SITE_URL must be an HTTP origin, and HTTPS in production.')
+    origin=f'{parsed.scheme}://{parsed.netloc}'
+    paths=('/','/events.html','/projects.html','/programs.html','/team.html','/results.html','/community.html','/join.html','/gallery.html')
+    entries=''.join(f'<url><loc>{xml_escape(origin+path)}</loc></url>' for path in paths)
+    content=f'<?xml version="1.0" encoding="UTF-8"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">{entries}</urlset>'
+    return Response(content,media_type='application/xml',headers={'Cache-Control':'public, max-age=3600'})
 
 @app.get('/{site_path:path}',include_in_schema=False)
 def public_site_route(site_path:str,request:Request):

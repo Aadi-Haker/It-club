@@ -17,6 +17,11 @@ const configuredTheme = {
   background: "#101820",
 };
 
+type HomepageLoadState = Window & {
+  homeContentLoaded?: boolean;
+  siteContentLoaded?: boolean;
+};
+
 for (const startingTheme of ["dark", "light"] as const) {
   for (const publicPage of publicPages) {
     test(`${publicPage} switches themes instantly starting in ${startingTheme} mode`, async ({ page }) => {
@@ -88,7 +93,7 @@ test("homepage still applies non-placeholder published copy", async ({ page }) =
 
 test("live homepage content leaves the index hero copy intact", async ({ page }) => {
   await page.addInitScript(() => {
-    const state = window as Window & { homeContentLoaded: boolean; siteContentLoaded: boolean };
+    const state = window as HomepageLoadState;
     state.homeContentLoaded = false;
     state.siteContentLoaded = false;
     document.addEventListener("itclub:published-content-loaded", () => { state.homeContentLoaded = true; });
@@ -98,7 +103,7 @@ test("live homepage content leaves the index hero copy intact", async ({ page })
   for (const path of ["/", "/index.html"]) {
     await page.goto(path);
     await expect.poll(() => page.evaluate(() => {
-      const state = window as Window & { homeContentLoaded: boolean; siteContentLoaded: boolean };
+      const state = window as HomepageLoadState;
       return state.homeContentLoaded && state.siteContentLoaded;
     })).toBe(true);
 

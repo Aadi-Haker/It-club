@@ -215,7 +215,8 @@ class TestStaticSiteRouting:
         with urlopen(f"{self.base_url}/programs.html") as response:
             policy = response.headers.get("Content-Security-Policy", "")
             assert "style-src-attr 'unsafe-inline'" in policy
-            assert "style-src-elem 'self' https://fonts.googleapis.com 'unsafe-inline'" in policy
+            style_element_policy = policy.split("style-src-elem ", 1)[1].split(";", 1)[0]
+            assert "blob:" in style_element_policy and "'unsafe-inline'" in style_element_policy
             assert "font-src 'self' https://fonts.gstatic.com data:" in policy
         with urlopen(f"{self.base_url}/") as response:
             assert response.headers.get("Cross-Origin-Opener-Policy") is None

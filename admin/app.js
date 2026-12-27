@@ -1,6 +1,6 @@
 let current='overview';
 const resources=['memberships','registrations','events','projects','team','contact','content'];
-const titles={overview:'Overview',users:'Users',memberships:'Membership applications',registrations:'Event registrations',events:'Events',projects:'Projects',team:'Team members',contact:'Contact messages',content:'Website content',media:'Media library',submissions:'Submissions','recycle-bin':'Recycle Bin',activity:'Activity Log',settings:'Settings',workspace:'Workspace',drafts:'My drafts'};
+const titles={overview:'Overview',users:'Users',memberships:'Membership applications',registrations:'Event registrations',events:'Events',projects:'Projects',team:'Team members',contact:'Contact messages',content:'Website content',media:'Media library',gallery:'Gallery',submissions:'Submissions','recycle-bin':'Recycle Bin',activity:'Activity Log',settings:'Settings',workspace:'Workspace',drafts:'My drafts'};
 const contentResources=['events','projects','team','content'];
 const submissionResources=['memberships','registrations','contact'];
 const recordKinds={memberships:'membership',registrations:'registration',events:'event',projects:'project',team:'team',contact:'contact',content:'content'};
@@ -26,6 +26,7 @@ function buildNav(){
     if(principal.is_super_admin)entries.push(['users','Users',null]);
     if(contentResources.some(resource=>can(readPermission[recordKinds[resource]])))entries.push(['content','Content',null]);
     if(can('media:read'))entries.push(['media','Media', 'media:read']);
+    if(can('gallery:read'))entries.push(['gallery','Gallery','gallery:read']);
     if(submissionResources.some(resource=>can(readPermission[recordKinds[resource]])))entries.push(['submissions','Submissions',null]);
     if(principal.is_super_admin)entries.push(['recycle-bin','Recycle Bin',null],['activity','Activity Log',null],['settings','Settings',null]);
   }
@@ -141,6 +142,7 @@ async function load(key){
     if(key==='overview'){if(principal.role==='member')await loadMemberWorkspace();else await loadOverview();}
     else if(key==='users'){if(!principal.is_super_admin)throw new Error('Super Admin access required.');await AdminUsers.render(content);}
     else if(key==='media')await AdminMedia.render(content);
+    else if(key==='gallery')await AdminGallery.render(content);
     else if(key==='activity'){if(!principal.is_super_admin)throw new Error('Super Admin access required.');await AdminActivity.render(content);}
     else if(key==='recycle-bin'){if(!principal.is_super_admin)throw new Error('Super Admin access required.');await AdminRecycle.render(content);}
     else if(key==='settings'){if(!principal.is_super_admin)throw new Error('Super Admin access required.');await loadSettings();}

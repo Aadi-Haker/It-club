@@ -1,8 +1,11 @@
 import argparse
+import io
+import os
 from functools import partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path, PurePosixPath
 from urllib.parse import unquote, urlsplit
+from xml.sax.saxutils import escape
 
 from backend.app.security_headers import api_content_security_policy, code_lab_worker_content_security_policy, legacy_content_security_policy, websocket_sources_for_origin
 
@@ -37,8 +40,8 @@ STATIC_ASSET_SUFFIXES = {
     ".xml",
 }
 PUBLIC_SITE_FILES = {
-    "404.html", "500.html", "code-lab-legacy.js", "community.html", "code-runner.html", "code-runner.js", "events.html",
-    "footer.css", "footer.js", "index.html", "join.html", "programs.html", "projects.html", "results.html", "script.js", "site-content.js",
+    "404.html", "500.html", "code-lab-legacy.js", "community.html", "code-runner.html", "code-runner.js", "events.html", "gallery.css", "gallery.html", "gallery.js",
+    "footer.css", "footer.js", "index.html", "join.html", "programs.html", "projects.html", "results.html", "script.js", "site-content.js", "sitemap.xml",
     "styles.css", "team.html",
 }
 PUBLIC_SITE_FILES.add("code-lab-worker.js")
@@ -63,6 +66,18 @@ MONACO_ASSET_PREFIX = "/assets/vendor/monaco/vs/"
 PYODIDE_ASSET_PREFIX = "/assets/vendor/pyodide/"
 SQLJS_ASSET_PREFIX = "/assets/vendor/sqljs/"
 CODE_LAB_VENDOR_SUFFIXES = {".css", ".data", ".gif", ".js", ".json", ".mjs", ".png", ".svg", ".ttf", ".wasm", ".webp", ".woff", ".woff2", ".zip"}
+SITEMAP_PATHS = ("/", "/events.html", "/projects.html", "/programs.html", "/team.html", "/results.html", "/community.html", "/join.html", "/gallery.html")
+
+
+def build_sitemap(base_url):
+    configured = os.getenv("PUBLIC_SITE_URL", "").strip()
+    if configured:
+        parsed = urlsplit(configured)
+        if parsed.scheme in {"http", "https"} and parsed.netloc and not parsed.username and not parsed.password and parsed.path in {"", "/"} and not parsed.query and not parsed.fragment:
+            base_url = f"{parsed.scheme}://{parsed.netloc}"
+    base_url = base_url.rstrip("/")
+    entries = "".join(f"  <url><loc>{escape(base_url + path)}</loc></url>\n" for path in SITEMAP_PATHS)
+    return f'<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n{entries}</urlset>\n'.encode("utf-8")
 
 
 class ITClubRequestHandler(SimpleHTTPRequestHandler):
@@ -151,6 +166,15 @@ class ITClubRequestHandler(SimpleHTTPRequestHandler):
 
     def send_head(self):
         request_path = urlsplit(self.path).path
+        if request_path == "/sitemap.xml":
+            host = self.headers.get("Host", "localhost:8080")
+            body = build_sitemap(f"http://{host}")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/xml; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "public, max-age=3600")
+            self.end_headers()
+            return io.BytesIO(body)
         requested_file = Path(self.translate_path(request_path))
         missing_document = not requested_file.exists()
         directory_without_index = requested_file.is_dir() and not (requested_file / "index.html").is_file()

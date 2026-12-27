@@ -30,13 +30,15 @@ def test_fresh_postgres_migration_chain_supports_long_revision_ids(monkeypatch):
         with engine.connect() as connection:
             connection.execute(text(f'SET search_path TO {schema}'))
             version=connection.execute(text('SELECT version_num FROM alembic_version')).scalar_one()
+            gallery_tables=connection.execute(text("SELECT to_regclass('gallery_albums'), to_regclass('gallery_photos')")).one()
             version_length=connection.execute(text('''
                 SELECT character_maximum_length
                 FROM information_schema.columns
                 WHERE table_schema=:schema AND table_name='alembic_version' AND column_name='version_num'
             '''),{'schema':schema}).scalar_one()
 
-        assert version=='0011_full_site_content_versions'
+        assert version=='0012_gallery'
+        assert all(gallery_tables)
         assert version_length==64
     finally:
         with engine.begin() as connection:

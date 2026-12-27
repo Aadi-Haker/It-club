@@ -11,13 +11,12 @@
   function setMeta(name,value,property=false){const key=property?'property':'name';let tag=document.head.querySelector(`meta[${key}="${name}"]`);if(!tag){tag=document.createElement('meta');tag.setAttribute(key,name);document.head.append(tag);}tag.content=plainText(value,500);}
   function pageSection(content){return content?.pages?.[pageName()]||{};}
   const themeStyleId='itclub-site-content-theme';
+  let themeStyleUrl='',themeStyleText='';
   function applyTheme(theme){
     if(!theme||typeof theme!=='object')return;
     const accent=theme.accent,secondary=theme.accent_secondary,background=theme.background;
     if(!/^#[\da-f]{6}$/i.test(accent||'')||!/^#[\da-f]{6}$/i.test(secondary||'')||!/^#[\da-f]{6}$/i.test(background||''))return;
-    let style=document.getElementById(themeStyleId);
-    if(!style){style=document.createElement('style');style.id=themeStyleId;document.head.append(style);}
-    style.textContent=`
+    const css=`
       :root:not([data-theme="light"]) {
         --bg: ${background};
         --cyan: ${accent};
@@ -33,9 +32,20 @@
         --grad-text: linear-gradient(90deg, #0f172a 0%, #4338ca 55%, #0284c7 100%);
       }
     `;
+    if(css===themeStyleText)return;
+    let style=document.getElementById(themeStyleId);
+    if(!style){style=document.createElement('link');style.id=themeStyleId;style.rel='stylesheet';}
+    const previousUrl=themeStyleUrl,nextUrl=URL.createObjectURL(new Blob([css],{type:'text/css'}));
+    const releasePrevious=()=>{if(previousUrl)URL.revokeObjectURL(previousUrl);};
+    style.addEventListener('load',releasePrevious,{once:true});
+    style.addEventListener('error',releasePrevious,{once:true});
+    style.href=nextUrl;
+    themeStyleUrl=nextUrl;themeStyleText=css;
+    if(!style.isConnected)document.head.append(style);
   }
   function applyNavigation(content){
-    const nav=document.getElementById('navLinks'),items=Array.isArray(content.navigation)?content.navigation:[];
+    const nav=document.getElementById('navLinks'),items=Array.isArray(content.navigation)?[...content.navigation]:[];
+    const gallery=items.find(item=>item&&['gallery.html','/gallery.html'].includes(item.href));if(gallery){gallery.label='Gallery';gallery.href='gallery.html';gallery.visible=true;}else items.push({label:'Gallery',href:'gallery.html',visible:true});
     if(nav){const current=(location.pathname.split('/').pop()||'index.html').toLowerCase();nav.replaceChildren();for(const item of items){if(!item?.visible)continue;const href=safeHref(item.href),label=plainText(item.label,80);if(!href||!label)continue;const li=document.createElement('li'),link=document.createElement('a');link.href=href;link.textContent=label;const target=new URL(href,location.href);if(target.pathname.split('/').pop().toLowerCase()===current){link.classList.add('active');link.setAttribute('aria-current','page');}li.append(link);nav.append(li);}}
     const join=content.join_cta;if(join){const href=safeHref(join.href),label=plainText(join.label,80);document.querySelectorAll('.nav-actions a.btn-gradient').forEach(link=>{if(href)link.href=href;if(label)link.textContent=label;});}
   }
@@ -57,7 +67,7 @@
     const copyright=document.querySelector('.club-footer-copyright');
     if(copyright){const current=new Date().getFullYear();const link=copyright.querySelector('a');copyright.replaceChildren(document.createTextNode(`© ${current} ${plainText(footer.copyright,180)} | Built by `));if(link)copyright.append(link);}
     const links=document.querySelector('.club-footer-links');
-    if(links){links.replaceChildren();for(const item of footer.links||[]){if(!item?.visible)continue;const href=safeHref(item.href),label=plainText(item.label,80);if(!href||!label)continue;const li=document.createElement('li'),anchor=document.createElement('a');anchor.href=href;anchor.textContent=label;li.append(anchor);links.append(li);}}
+    if(links){const footerLinks=Array.isArray(footer.links)?[...footer.links]:[];const gallery=footerLinks.find(item=>item&&['gallery.html','/gallery.html'].includes(item.href));if(gallery){gallery.label='Gallery';gallery.href='gallery.html';gallery.visible=true;}else footerLinks.push({label:'Gallery',href:'gallery.html',visible:true});links.replaceChildren();for(const item of footerLinks){if(!item?.visible)continue;const href=safeHref(item.href),label=plainText(item.label,80);if(!href||!label)continue;const li=document.createElement('li'),anchor=document.createElement('a');anchor.href=href;anchor.textContent=label;li.append(anchor);links.append(li);}}
   }
   function applySeo(content){const seo=content.seo?.[pageName()];if(!seo)return;const title=plainText(seo.title,200),description=plainText(seo.description,500);if(title)document.title=title;if(description){setMeta('description',description);setMeta('og:description',description,true);setMeta('twitter:description',description);}if(title)setMeta('og:title',title,true);}
   function applyTeamCards(cards,items){

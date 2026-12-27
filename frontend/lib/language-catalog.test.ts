@@ -55,6 +55,17 @@ describe("language catalog", () => {
   it("provides useful editable starters for common languages and an empty editor otherwise", () => {
     expect(getStarterCode("python")).toContain("Hello, IT Club!");
     expect(getStarterCode("html")).toContain("<!doctype html>");
-    expect(getStarterCode("rust")).toBe("");
+    expect(getStarterCode("julia")).toBe("");
+  });
+
+  it("provides starter code for all 18 languages on the legacy Code Lab cards", () => {
+    const starterLanguageIds = [
+      "python", "javascript", "sql", "html", "java", "c", "cpp", "csharp", "php", "swift", "kotlin", "typescript",
+      "go", "rust", "scala", "dart", "r", "ruby",
+    ];
+
+    for (const languageId of starterLanguageIds) {
+      expect(getStarterCode(languageId), `${languageId} starter`).not.toBe("");
+    }
   });
 });

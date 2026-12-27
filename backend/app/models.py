@@ -1,8 +1,8 @@
 import secrets
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from typing import Optional
 
-from sqlalchemy import Boolean, DateTime, ForeignKey, Integer, JSON, String, Text, UniqueConstraint
+from sqlalchemy import Boolean, Date, DateTime, ForeignKey, Integer, JSON, String, Text, UniqueConstraint
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 
@@ -131,5 +131,40 @@ class MemberDraft(Base):
     payload: Mapped[dict] = mapped_column(JSON, default=dict)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), onupdate=lambda: datetime.now(timezone.utc))
+    deleted_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True, default=None, index=True)
+    deleted_by: Mapped[Optional[str]] = mapped_column(String(120), nullable=True, default=None)
+
+
+class GalleryAlbum(Base):
+    __tablename__ = 'gallery_albums'
+    __table_args__ = (UniqueConstraint('slug', name='uq_gallery_albums_slug'),)
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    title: Mapped[str] = mapped_column(String(160))
+    slug: Mapped[str] = mapped_column(String(180))
+    category: Mapped[str] = mapped_column(String(32), default='event')
+    description: Mapped[str] = mapped_column(Text, default='')
+    album_date: Mapped[Optional[date]] = mapped_column(Date, nullable=True)
+    cover_photo_id: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    sort_order: Mapped[int] = mapped_column(Integer, default=0)
+    published: Mapped[bool] = mapped_column(Boolean, default=False, index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), onupdate=lambda: datetime.now(timezone.utc))
+    deleted_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True, default=None, index=True)
+    deleted_by: Mapped[Optional[str]] = mapped_column(String(120), nullable=True, default=None)
+
+
+class GalleryPhoto(Base):
+    __tablename__ = 'gallery_photos'
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    album_id: Mapped[int] = mapped_column(ForeignKey('gallery_albums.id'), index=True)
+    filename: Mapped[str] = mapped_column(String(37), unique=True)
+    thumbnail_filename: Mapped[str] = mapped_column(String(37), unique=True)
+    width: Mapped[int] = mapped_column(Integer)
+    height: Mapped[int] = mapped_column(Integer)
+    caption: Mapped[str] = mapped_column(String(500), default='')
+    photo_date: Mapped[Optional[date]] = mapped_column(Date, nullable=True)
+    sort_order: Mapped[int] = mapped_column(Integer, default=0)
+    published: Mapped[bool] = mapped_column(Boolean, default=False, index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
     deleted_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True, default=None, index=True)
     deleted_by: Mapped[Optional[str]] = mapped_column(String(120), nullable=True, default=None)

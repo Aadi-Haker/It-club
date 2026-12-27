@@ -18,15 +18,19 @@ if(navLinks){
   const item=document.createElement('li'),link=document.createElement('a');link.href='results.html';link.textContent='Results';
   if(currentPage==='results.html'){link.classList.add('active');link.setAttribute('aria-current','page');}item.append(link);navLinks.append(item);
  }
+ if(!navLinks.querySelector('a[href="gallery.html"],a[href="/gallery.html"]')){
+  const item=document.createElement('li'),link=document.createElement('a');link.href='gallery.html';link.textContent='Gallery';
+  if(currentPage==='gallery.html'){link.classList.add('active');link.setAttribute('aria-current','page');}item.append(link);navLinks.append(item);
+ }
  const teamLink=navLinks.querySelector('a[href="team.html"],a[href="/team.html"]');if(teamLink)teamLink.textContent='Our Team';
 }
 const joinCta=document.querySelector('.nav-actions a[href="join.html"],.nav-actions a[href="/join.html"]');if(joinCta)joinCta.textContent='Join Club';
-const navLinkLabels={home:'Home',about:'About Us',events:'Events',projects:'Projects','code-lab':'Code Lab',team:'Our Team',results:'Results'};
+const navLinkLabels={home:'Home',about:'About Us',events:'Events',projects:'Projects','code-lab':'Code Lab',team:'Our Team',results:'Results',gallery:'Gallery'};
 const navScrambleTimers=new WeakMap();
 function navThemeKey(link){
  const target=new URL(link.getAttribute('href')||'',location.href),page=target.pathname.replace(/\/+$/,'').split('/').pop()?.toLowerCase();
  if(page==='index.html'&&target.hash==='#about')return 'about';
- return ({'index.html':'home','events.html':'events','projects.html':'projects','programs.html':'code-lab','team.html':'team','results.html':'results'})[page]||null;
+ return ({'index.html':'home','events.html':'events','projects.html':'projects','programs.html':'code-lab','team.html':'team','results.html':'results','gallery.html':'gallery'})[page]||null;
 }
 function measureNavLinkWidth(link){
  const baseWidth=Number(link.dataset.navBaseWidth)||link.getBoundingClientRect().width,probe=document.createElement('span');
