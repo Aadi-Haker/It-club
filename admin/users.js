@@ -26,9 +26,9 @@
     container.innerHTML=`
       <section class="panel user-create-panel">
         <div class="section-heading"><div><span class="eyebrow">IDENTITY CONTROL</span><h3>Create account</h3></div><span class="status-pill">Argon2id · 14+ characters</span></div>
-        <p class="muted">Admin and Member accounts keep permanent passwords. No Super Admin role can be assigned here.</p>
+        <p class="muted">Admin and Member accounts keep permanent passwords. Use an email address as the Account ID to enable self-service password recovery. No Super Admin role can be assigned here.</p>
         <form id="createAccountForm" class="account-form">
-          <label>Account ID<input name="username" autocomplete="off" minlength="3" maxlength="80" pattern="[A-Za-z0-9][A-Za-z0-9._@-]*" required></label>
+          <label>Account ID (email for recovery)<input name="username" autocomplete="off" minlength="3" maxlength="80" pattern="[A-Za-z0-9][A-Za-z0-9._@-]*" required></label>
           <label>Password<input name="password" type="password" autocomplete="new-password" minlength="14" maxlength="256" required></label>
           <label>Role<select name="role"><option value="admin">Admin</option><option value="member">Member</option></select></label>
           <fieldset><legend>Permissions</legend><div id="createPermissions" class="permission-grid"></div></fieldset>

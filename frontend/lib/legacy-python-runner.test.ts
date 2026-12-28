@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it, vi } from "vitest";
+import ts from "typescript";
 
 const legacyScript = readFileSync(fileURLToPath(new URL("../../code-lab-legacy.js", import.meta.url)), "utf8");
 const localWorkerScript = readFileSync(fileURLToPath(new URL("../../code-lab-worker.js", import.meta.url)), "utf8");
@@ -55,14 +56,14 @@ function createWorker(options: {
 
 describe("legacy Code Lab browser worker", () => {
   it("executes user snippets in a dedicated Worker, not on the page", () => {
-    expect(legacyScript).toContain('fetch("/code-lab-worker.js?v=worker-2"');
+    expect(legacyScript).toContain('new URL("/code-lab-worker.js?v=worker-3"');
     expect(legacyScript).toContain("new Worker(workerUrl");
     expect(legacyScript).toContain("worker?.terminate()");
     expect(legacyScript).not.toContain("allow-same-origin");
     expect(legacyScript).not.toContain("frame.src = `/code-runner.html");
     expect(localWorkerScript).toContain('new Function("console", "input", "readLine"');
     expect(localWorkerScript).toContain("pyodide.runPythonAsync(data.code)");
-    expect(localWorkerScript).not.toContain("transpileModule");
+    expect(localWorkerScript).toContain("transpileModule");
   });
 
   it("routes typed Python stdin through setStdin, flushes prompts, and resets per run", async () => {
@@ -115,14 +116,23 @@ describe("legacy Code Lab browser worker", () => {
     expect(worker.messages.at(-1)?.kind).toBe("complete");
   });
 
-  it("rejects container-backed TypeScript in the browser-only worker", async () => {
-    const worker = createWorker();
-    await worker.self.onmessage({ data: {
-      kind: "run", runId: 7, language: "typescript", code: "console.log('not a browser-worker runtime');",
-    } });
-    expect(worker.importScripts).not.toHaveBeenCalled();
-    expect(worker.messages.at(-1)?.kind).toBe("error");
-    expect(worker.messages.at(-1)?.text).toContain("This local worker does not support the selected language.");
+  it("transpiles and executes TypeScript with the pinned local compiler", async () => {
+    const globalWithTypeScript = globalThis as typeof globalThis & { ts?: typeof ts };
+    const previousTypeScript = globalWithTypeScript.ts;
+    globalWithTypeScript.ts = ts;
+    try {
+      const worker = createWorker();
+      await worker.self.onmessage({ data: {
+        kind: "run", runId: 7, language: "typescript", code: 'const message: string = "Hello from TypeScript"; console.log(message);',
+        typescriptBaseUrl: "http://127.0.0.1:18001/assets/vendor/typescript/5.9.3/",
+      } });
+      expect(worker.importScripts).toHaveBeenCalledWith("http://127.0.0.1:18001/assets/vendor/typescript/5.9.3/typescript.js");
+      expect(worker.messages.find(({ kind }) => kind === "output")?.text).toBe("Hello from TypeScript");
+      expect(worker.messages.at(-1)?.kind).toBe("complete");
+    } finally {
+      if (previousTypeScript) globalWithTypeScript.ts = previousTypeScript;
+      else delete globalWithTypeScript.ts;
+    }
   });
 
   it("executes SQL in a fresh in-memory SQLite database and bounds output chunks", async () => {
@@ -164,11 +174,15 @@ describe("legacy Code Lab browser worker", () => {
 
   it("keeps browser and container runtimes separate and removes the separate input field", () => {
     expect(legacyScript).toContain('const localLanguages = new Set(["Python", "JavaScript", "HTML", "SQL"])');
+    expect(legacyScript).toContain('const browserLanguages = new Set(["Python", "JavaScript", "SQL"])');
     expect(legacyScript).toContain('const containerLanguages = new Set(["Java", "C", "C++", "C#", "PHP", "Swift", "Kotlin", "TypeScript", "Go", "Rust", "Scala", "Dart", "R", "Ruby"])');
     expect(legacyScript).toContain("verifiedContainerLanguages.has(language)");
-    expect(legacyScript).not.toContain("TYPESCRIPT_BASE_URL");
-    expect(legacyScript).not.toContain("typescriptBaseUrl");
-    expect(legacyScript).toContain("Unavailable: no local runtime");
+    expect(legacyScript).toContain("TYPESCRIPT_BASE_URL");
+    expect(legacyScript).toContain("typescriptBaseUrl");
+    expect(legacyScript).toContain("Local only · Docker runtime unavailable");
+    expect(localWorkerScript).toContain('new PhpCliWeb({ version: "8.4"');
+    expect(localWorkerScript).toContain('new URL("webr.js", data.webrBaseUrl)');
+    expect(localWorkerScript).toContain('new URL("ruby+stdlib.wasm", data.rubyBaseUrl)');
     expect(legacyScript).toContain('editorTab.textContent = "Editor"');
     expect(legacyScript).toContain('outputTab.textContent = "Output"');
     expect(legacyScript).toContain('switchCodeLabTab("output")');

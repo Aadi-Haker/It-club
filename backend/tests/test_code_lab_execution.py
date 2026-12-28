@@ -1,5 +1,6 @@
 import asyncio
 import os
+import subprocess
 
 import pytest
 
@@ -20,6 +21,7 @@ def test_docker_runtime_inventory_has_version_pinned_images_for_all_additional_l
         "Scala", "Dart", "R", "Ruby",
     }
     assert all(":" in runtime.image and not runtime.image.endswith(":latest") for runtime in DOCKER_LANGUAGES.values())
+    assert DOCKER_LANGUAGES["Kotlin"].image == "gmazzo/kotlin:2.0.20-eclipse-temurin-21"
     assert all("Hello, World!" in runtime.smoke_code and runtime.smoke_input.splitlines() == ["3", "9", "2"] for runtime in DOCKER_LANGUAGES.values())
 
 
@@ -35,8 +37,19 @@ def test_container_arguments_isolate_code_and_do_not_pull_images_implicitly(tmp_
     assert "--pids-limit=64" in arguments
     assert "--cap-drop=ALL" in arguments
     assert "--security-opt=no-new-privileges" in arguments
-    assert "--tmpfs" in arguments
+    assert "/tmp:rw,nosuid,nodev,noexec,size=128m,mode=1777" in arguments
+    assert "/tmp/run:rw,exec,nosuid,nodev,size=64m,mode=1777" in arguments
     assert not any("source" in argument.lower() for argument in arguments)
+
+
+def test_compiled_runtime_artifacts_use_only_the_dedicated_exec_mount():
+    assert "-o /tmp/run/main" in DOCKER_LANGUAGES["C"].launcher
+    assert "-o /tmp/run/main" in DOCKER_LANGUAGES["C++"].launcher
+    assert "GOTMPDIR=/tmp/run" in DOCKER_LANGUAGES["Go"].launcher
+    assert "GOMAXPROCS=1" in DOCKER_LANGUAGES["Go"].launcher
+    assert "-o /tmp/run/main" in DOCKER_LANGUAGES["Rust"].launcher
+    assert "--server=false" in DOCKER_LANGUAGES["Scala"].launcher
+    assert 'readLines(file("stdin"), n = 3)' in DOCKER_LANGUAGES["R"].smoke_code
 
 
 def test_source_protocol_frames_utf8_byte_length_without_shell_interpolation():
@@ -47,6 +60,84 @@ def test_source_protocol_frames_utf8_byte_length_without_shell_interpolation():
     assert len(length) == 6
     assert int(length) == len(source.encode("utf-8"))
     assert code == source.encode("utf-8")
+
+
+def test_docker_command_works_when_event_loop_cannot_spawn_subprocesses(monkeypatch):
+    monkeypatch.setattr(code_lab_execution.shutil, "which", lambda _: "docker")
+
+    def successful_docker_command(command, **kwargs):
+        assert kwargs["timeout"] == code_lab_execution.DOCKER_COMMAND_TIMEOUT
+        return subprocess.CompletedProcess(command, 0, b"29.10.2", b"")
+
+    monkeypatch.setattr(
+        subprocess,
+        "run",
+        successful_docker_command,
+    )
+
+    def unsupported_async_subprocess(*args, **kwargs):
+        raise NotImplementedError("async subprocesses are unavailable in this event loop")
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", unsupported_async_subprocess)
+
+    result = asyncio.run(code_lab_execution._docker_command("version", "--format", "{{.Server.Version}}"))
+
+    assert result == ("29.10.2", None)
+
+
+def test_runtime_probe_reports_exceptions_instead_of_leaving_status_pending(monkeypatch):
+    async def fail_to_start(*args, **kwargs):
+        raise NotImplementedError("native subprocess API unavailable")
+
+    monkeypatch.setattr(code_lab_execution, "_container_command", fail_to_start)
+
+    result = asyncio.run(code_lab_execution._probe_runtime("Java"))
+
+    assert result["available"] is False
+    assert "NotImplementedError" in result["reason"]
+    assert "native subprocess API unavailable" in result["reason"]
+
+
+def test_runtime_probe_reports_exit_code_and_real_stderr(monkeypatch):
+    async def fail_with_permission_error(*args, **kwargs):
+        return {
+            "exit_code": 126,
+            "stdout": "",
+            "stderr": "Permission denied",
+            "timed_out": False,
+            "output_limited": False,
+        }
+
+    monkeypatch.setattr(code_lab_execution, "_container_command", fail_with_permission_error)
+
+    result = asyncio.run(code_lab_execution._probe_runtime("C"))
+
+    assert result["available"] is False
+    assert "exit code 126" in result["reason"]
+    assert "Permission denied" in result["reason"]
+
+
+def test_smoke_scheduler_settles_status_for_each_installed_image(monkeypatch):
+    image_ids = {language: f"sha256-{index}" for index, language in enumerate(DOCKER_LANGUAGES)}
+    statuses = {
+        language: {"available": False, "reason": "Running real Hello World and input smoke tests."}
+        for language in DOCKER_LANGUAGES
+    }
+    smoked_images = {}
+
+    async def passed_smoke(language):
+        await asyncio.sleep(0)
+        return {"available": True, "reason": f"{language} smoke passed."}
+
+    monkeypatch.setattr(code_lab_execution, "_runtime_image_ids", image_ids)
+    monkeypatch.setattr(code_lab_execution, "_runtime_status", statuses)
+    monkeypatch.setattr(code_lab_execution, "_smoked_image_ids", smoked_images)
+    monkeypatch.setattr(code_lab_execution, "_probe_runtime", passed_smoke)
+
+    asyncio.run(code_lab_execution._smoke_check_installed_images())
+
+    assert set(smoked_images) == set(DOCKER_LANGUAGES)
+    assert all(state["available"] for state in statuses.values())
 
 
 @pytest.mark.skipif(os.getenv("RUN_DOCKER_INTEGRATION_TESTS") != "1", reason="Set RUN_DOCKER_INTEGRATION_TESTS=1 to run Code Lab container tests.")

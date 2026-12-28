@@ -14,7 +14,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="styles.css?v=20261227-brand-restore" />
+  <link rel="stylesheet" href="styles.css?v=public-privacy-consent-v1" />
   <script>
     (function () {
       const saved = localStorage.getItem('it-club-theme');
@@ -245,6 +245,11 @@
         <div class="form-row-2"><label>Full Name *<input name="name" required maxlength="160" /></label><label>Email *<input name="email" type="email" required /></label></div>
         <label>Subject *<input name="subject" required maxlength="160" /></label>
         <label>Message *<textarea name="message" rows="4" required maxlength="5000"></textarea></label>
+        <div class="form-consent">
+          <p class="form-hint">Read the <a href="privacy.html">privacy notice</a> for information about contact messages and their retention period.</p>
+          <input id="contactPrivacyConsent" name="consent" type="checkbox" value="true" required />
+          <label for="contactPrivacyConsent">I consent to the IT Club using my details to respond to this message as described in the privacy notice.</label>
+        </div>
         <button type="submit" class="btn btn-gradient btn-lg full-width">Send Message</button>
       </form>
       <p class="selection-result" id="contactFormError" data-result="error" role="alert" hidden></p>
@@ -285,6 +290,11 @@
             <option value="Humanities">Humanities</option>
           </select>
         </label>
+        <div class="form-consent">
+          <p class="form-hint">Read the <a href="privacy.html">privacy notice</a> for information about event-registration data and its retention period.</p>
+          <input id="registrationPrivacyConsent" name="consent" type="checkbox" value="true" required />
+          <label for="registrationPrivacyConsent">I consent to the IT Club using my information to manage this event registration as described in the privacy notice.</label>
+        </div>
         <button type="submit" class="btn btn-gradient full-width confirm-registration">Confirm Registration</button>
         <p class="selection-result" id="registrationFormError" data-result="error" role="alert" hidden></p>
       </form>
@@ -315,7 +325,6 @@
     <div class="gt-popup" hidden></div>
     <div class="gt-screen" hidden aria-modal="true" role="dialog"></div>
   </div>
-  <script src="script.js?v=public-form-honeypot-v1"></script>
-  <script src="ghost-terminal.js?v=browser-simulation-v1"></script>
+  <script src="script.js?v=frontend-speed-v1" defer></script>
 </body>
 </html>

@@ -13,7 +13,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="styles.css?v=20261227-name-results" />
+  <link rel="stylesheet" href="styles.css?v=private-reference-results-v1" />
   <script>
     (function () {
       const saved = localStorage.getItem('it-club-theme');
@@ -73,7 +73,7 @@
   <main>
     <section class="page-hero container">
       <h1>IT Club Selection Results</h1>
-      <p>Search your full name to see your official IT Club selection result.</p>
+      <p data-content="pages.results.hero_summary">Use your private membership reference to check your official IT Club selection result.</p>
     </section>
 
     <section class="section container" aria-labelledby="selection-check-title">
@@ -83,12 +83,12 @@
           <div><span class="eyebrow mono">OFFICIAL IT CLUB RESULTS</span><p>Member selection lookup</p></div>
         </div>
         <h2 id="selection-check-title">Check your selection</h2>
-        <p class="card-desc">Enter the full name you used on your membership application.</p>
+        <p class="card-desc" data-content="pages.results.check_copy">Enter the reference ID from your membership application confirmation. Results are not searchable by name.</p>
         <form class="modal-form" id="selectionCheckForm" novalidate>
-          <label for="selectionName">Full name
-            <input id="selectionName" name="name" type="search" autocomplete="name" minlength="2" maxlength="160" aria-describedby="selectionNameHelp" required />
+          <label for="selectionReference">Membership reference
+            <input id="selectionReference" name="reference" type="text" autocomplete="off" pattern="([A-Fa-f0-9]{12}|[A-Fa-f0-9]{32})" minlength="12" maxlength="32" aria-describedby="selectionReferenceHelp" required />
           </label>
-          <p class="form-hint" id="selectionNameHelp">Use your full application name. If another applicant shares your name, contact the IT Club team.</p>
+          <p class="form-hint" id="selectionReferenceHelp">Use the private reference shown after you submitted your application. If you lost it, <a href="index.html#contact">contact the IT Club team</a> and ask an administrator to verify your application; please don't send identity documents through this public form.</p>
           <button type="submit" class="btn btn-gradient btn-lg full-width">Search Result</button>
         </form>
         <section class="selection-result-card" id="selectionResultCard" role="status" aria-live="polite" aria-atomic="true" hidden>
@@ -156,6 +156,6 @@
   </footer>
 
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
-  <script src="script.js?v=20261227-name-results"></script>
+  <script src="script.js?v=frontend-speed-v1" defer></script>
 </body>
 </html>

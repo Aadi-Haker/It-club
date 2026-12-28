@@ -9,10 +9,20 @@ import pytest
 
 import scripts.backup_utils as backup_utils
 from scripts.backup_postgres import connection_environment, create_backup
+from scripts.backup_utils import is_post_quantum_age_recipient,is_supported_age_recipient
 
 
 DATABASE_URL = 'postgresql+psycopg://backup-user:p%40ss%3Aword@db.example.org:5433/itclub?sslmode=verify-full'
 AGE_RECIPIENT = 'age1' + 'a' * 58
+POST_QUANTUM_AGE_RECIPIENT = 'age1pq1' + 'a' * 1952
+
+
+def test_age_recipient_validation_supports_age_14_post_quantum_keys():
+    assert is_supported_age_recipient(AGE_RECIPIENT)
+    assert is_supported_age_recipient(POST_QUANTUM_AGE_RECIPIENT)
+    assert is_post_quantum_age_recipient(POST_QUANTUM_AGE_RECIPIENT)
+    assert not is_post_quantum_age_recipient(AGE_RECIPIENT)
+    assert not is_supported_age_recipient(POST_QUANTUM_AGE_RECIPIENT+'a')
 
 
 def fake_tools(*, dump_status=0, verify_status=0, age_status=0, age_installed=True):
@@ -39,7 +49,11 @@ def fake_tools(*, dump_status=0, verify_status=0, age_status=0, age_installed=Tr
 
 
 def test_connection_environment_keeps_password_out_of_pg_dump_arguments():
-    environment = connection_environment(DATABASE_URL, {'PATH': 'test-path', 'PGPASSWORD': 'old-value'})
+    environment = connection_environment(DATABASE_URL, {
+        'PATH': 'test-path','PGPASSWORD': 'old-value','APP_SECRET': 'application-secret',
+        'ADMIN_PASSWORD': 'admin-secret','ADMIN_TOTP_SECRET': 'totp-secret',
+        'CELERY_BROKER_URL': 'rediss://broker-secret','OTEL_EXPORTER_OTLP_HEADERS': 'authorization=token',
+    })
 
     assert environment['PGHOST'] == 'db.example.org'
     assert environment['PGPORT'] == '5433'
@@ -47,6 +61,8 @@ def test_connection_environment_keeps_password_out_of_pg_dump_arguments():
     assert environment['PGUSER'] == 'backup-user'
     assert environment['PGPASSWORD'] == 'p@ss:word'
     assert environment['PGSSLMODE'] == 'verify-full'
+    assert environment['PATH']=='test-path'
+    assert not {'APP_SECRET','ADMIN_PASSWORD','ADMIN_TOTP_SECRET','CELERY_BROKER_URL','OTEL_EXPORTER_OTLP_HEADERS'}&environment.keys()
 
 
 @pytest.mark.parametrize('database_url', ['sqlite:///./itclub.db', 'postgresql+psycopg:///itclub'])
@@ -61,6 +77,8 @@ def test_backup_dumps_verifies_encrypts_and_reports_ciphertext_hash(tmp_path, mo
     created_at = datetime(2026, 12, 24, 16, 22, tzinfo=timezone.utc)
     monkeypatch.setenv('PGPASSWORD', 'inherited-db-secret')
     monkeypatch.setenv('DATABASE_URL', 'postgresql://inherited-db-secret')
+    monkeypatch.setenv('CELERY_BROKER_URL', 'rediss://worker-secret')
+    monkeypatch.setenv('ADMIN_TOTP_SECRET', 'synthetic-totp-secret')
 
     result = create_backup(
         DATABASE_URL, tmp_path, age_recipient=AGE_RECIPIENT,
@@ -80,12 +98,14 @@ def test_backup_dumps_verifies_encrypts_and_reports_ciphertext_hash(tmp_path, mo
     assert '--no-password' in dump_args
     assert 'p@ss:word' not in ' '.join(dump_args)
     assert dump_options['env']['PGPASSWORD'] == 'p@ss:word'
+    assert not {'DATABASE_URL','APP_SECRET','ADMIN_PASSWORD','ADMIN_TOTP_SECRET','CELERY_BROKER_URL'}&dump_options['env'].keys()
     assert calls[1][0][:2] == ['pg_restore', '--list']
     age_args = calls[2][0]
     assert age_args[:4] == ['age', '--encrypt', '--recipient', AGE_RECIPIENT]
     assert '--output' in age_args
     assert 'PGPASSWORD' not in calls[2][1]['env']
     assert 'DATABASE_URL' not in calls[2][1]['env']
+    assert not {'APP_SECRET','ADMIN_PASSWORD','ADMIN_TOTP_SECRET','CELERY_BROKER_URL'}&calls[2][1]['env'].keys()
     assert not Path(dump_args[dump_args.index('--file') + 1]).exists()
     assert not list(tmp_path.glob('*.partial'))
     if os.name != 'nt':

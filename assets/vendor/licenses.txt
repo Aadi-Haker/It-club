@@ -1,0 +1,36 @@
+IT Club Code Lab browser runtime notices
+========================================
+
+All dependencies are pinned in frontend/package.json and frontend/package-lock.json. Runtimes are served from this site and loaded only when selected; no compiler service or code-execution backend is used for TypeScript, PHP, R, or Ruby. Sizes below are decimal MB and describe npm archives or the browser-loaded runtime file as labeled, not a simultaneous page download.
+
+TypeScript 5.9.3
+License: Apache-2.0.
+Browser compiler file: 9,112,572 bytes (9.11 MB).
+License text: /assets/vendor/licenses/typescript-5.9.3.txt
+Source: https://github.com/microsoft/TypeScript
+
+webR 0.6.1 (R)
+License: webR distribution binaries are under GPL-3.0; its bundled license lists third-party components with their own licenses and notices.
+npm archive: 37,801,241 bytes (37.80 MB); unpacked package: about 49.46 MB.
+Browser R.wasm: 18,653,928 bytes (18.65 MB), plus the local JavaScript worker/runtime files.
+License text: /assets/vendor/licenses/webr-0.6.1.txt
+Source: https://github.com/r-wasm/webr
+
+Ruby 3.4 WASI 2.11.1
+The @ruby/3.4-wasm-wasi package declares MIT and includes its MIT notice; the CRuby runtime is also subject to Ruby's upstream license. The @ruby/wasm-wasi helper declares MIT. @bjorn3/browser_wasi_shim declares MIT OR Apache-2.0.
+npm archive for @ruby/3.4-wasm-wasi: 30,235,072 bytes (30.24 MB); unpacked package: about 98.34 MB.
+Browser ruby+stdlib.wasm: 31,027,344 bytes (31.03 MB).
+Package notice: /assets/vendor/licenses/ruby-3.4-wasm-wasi.txt
+Package metadata: /assets/vendor/ruby/wasm-wasi/2.11.1/package.json and /assets/vendor/browser-wasi-shim/0.4.2/package.json
+Ruby upstream license: https://www.ruby-lang.org/en/about/license.txt
+Source: https://github.com/ruby/ruby.wasm
+
+PHP 8.4 via php-cli-wasm 0.2.0
+The wrapper is dual-licensed Apache-2.0 OR GPL-2.0-only. The PHP runtime and bundled components retain their upstream notices; the package NOTICE is included below.
+npm archive: about 23.36 MB; unpacked package: about 95.65 MB. The browser fetches only the pinned PHP 8.4 CLI module and its matching local WebAssembly binary, not every packaged PHP version.
+Apache license: /assets/vendor/licenses/php-cli-wasm-0.2.0-apache.txt
+GPL license: /assets/vendor/licenses/php-cli-wasm-0.2.0-gpl.txt
+Package NOTICE: /assets/vendor/licenses/php-cli-wasm-0.2.0-notice.txt
+Source: https://github.com/seanmorris/php-wasm
+
+These are free, self-hosted runtimes. Their large WASM assets are fetched from this origin on first use and cached by the browser; this page does not load all four runtimes at once.

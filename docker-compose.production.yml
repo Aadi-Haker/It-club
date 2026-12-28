@@ -1,0 +1,135 @@
+services:
+  openbao:
+    image: openbao/openbao:2.7.4
+    command: ["server", "-config=/openbao/config.hcl"]
+    environment:
+      HOME: /tmp
+    volumes:
+      - ./backend/openbao/openbao.hcl:/openbao/config.hcl:ro
+      - ./backend/openbao/api-policy.hcl:/openbao/api-policy.hcl:ro
+      - ./backend/openbao/tls:/openbao/tls:ro
+      - openbao_data:/openbao/data
+    init: true
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    restart: unless-stopped
+
+  clamav:
+    image: clamav/clamav:1.5.5
+    volumes:
+      - clamav_data:/var/lib/clamav
+    networks:
+      - upload_scan
+    init: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=64m
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 4g
+    cpus: 1.0
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "clamdcheck.sh"]
+      interval: 30s
+      timeout: 15s
+      start_period: 6m
+      retries: 3
+
+  api:
+    image: ${API_IMAGE:?Set API_IMAGE to an immutable production image tag}
+    env_file: ./.env.production
+    ports:
+      - "127.0.0.1:18001:8000"
+    volumes:
+      - production_media:/var/lib/itclub/media
+      - ./backend/openbao/tls/ca.crt:/run/secrets/openbao-ca.crt:ro
+    depends_on:
+      openbao:
+        condition: service_started
+      clamav:
+        condition: service_healthy
+    networks:
+      - default
+      - upload_scan
+    init: true
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/health/ready', timeout=3)"]
+      interval: 30s
+      timeout: 5s
+      start_period: 30s
+      retries: 3
+
+  worker:
+    image: ${API_IMAGE:?Set API_IMAGE to an immutable production image tag}
+    env_file: ./.env.production
+    command: ["celery", "-A", "app.celery_app:celery_app", "worker", "--loglevel=INFO", "--concurrency=2"]
+    volumes:
+      - production_media:/var/lib/itclub/media:ro
+      - production_backups:/var/lib/itclub/backups
+      - ./backend/openbao/tls/ca.crt:/run/secrets/openbao-ca.crt:ro
+    depends_on:
+      openbao:
+        condition: service_started
+    init: true
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "python", "-c", "from app.celery_app import celery_app; raise SystemExit(0 if celery_app.control.inspect(timeout=3).ping() else 1)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
+  scheduler:
+    image: ${API_IMAGE:?Set API_IMAGE to an immutable production image tag}
+    container_name: itclub-production-celery-beat
+    env_file: ./.env.production
+    command: ["celery", "-A", "app.celery_app:celery_app", "beat", "--loglevel=INFO", "--schedule=/var/lib/celery/celerybeat-schedule"]
+    volumes:
+      - celery_state:/var/lib/celery
+      - ./backend/openbao/tls/ca.crt:/run/secrets/openbao-ca.crt:ro
+    depends_on:
+      openbao:
+        condition: service_started
+    init: true
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    restart: unless-stopped
+
+volumes:
+  openbao_data:
+    name: itclub-production-openbao-data
+  clamav_data:
+    name: itclub-production-clamav-signatures
+  production_media:
+    name: itclub-production-media
+  production_backups:
+    name: itclub-production-encrypted-backups
+  celery_state:
+    name: itclub-production-celery-state
+
+networks:
+  upload_scan: {}

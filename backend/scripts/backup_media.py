@@ -16,14 +16,13 @@ import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
 
-from scripts.backup_utils import publish_new_file
+from scripts.backup_utils import is_supported_age_recipient,minimal_process_environment,publish_new_file
 
 
 MAX_MEDIA_FILE_BYTES = 5 * 1024 * 1024
 MAX_MEDIA_FILES = 10_000
 MAX_MEDIA_TOTAL_BYTES = 1024 * 1024 * 1024
 MEDIA_FILENAME = re.compile(r'[0-9a-f]{32}\.(?:png|jpg|webp)\Z')
-AGE_RECIPIENT = re.compile(r'age1[qpzry9x8gf2tvdw0s3jn54khce6mua7l]{58}\Z')
 MANIFEST_NAME = 'itclub-media-manifest.json'
 
 
@@ -165,20 +164,13 @@ def _verify_archive(archive_path):
 
 
 def _age_environment():
-    environment = dict(os.environ)
-    for key in tuple(environment):
-        if (key.startswith('PG') or key in {
-                'DATABASE_URL', 'APP_SECRET', 'ADMIN_PASSWORD', 'REDIS_URL',
-                'BACKUP_AGE_RECIPIENT', 'AGE_PASSPHRASE',
-        }):
-            environment.pop(key, None)
-    return environment
+    return minimal_process_environment()
 
 
 def create_backup(media_directory, output_dir, *, age_recipient=None, runner=None, executable_lookup=None, created_at=None):
     """Archive and verify application uploads, encrypt them for age, then publish atomically."""
-    if not isinstance(age_recipient, str) or not AGE_RECIPIENT.fullmatch(age_recipient):
-        raise ValueError('BACKUP_AGE_RECIPIENT must be a valid age public recipient.')
+    if not is_supported_age_recipient(age_recipient):
+        raise ValueError('BACKUP_AGE_RECIPIENT must be a valid age public recipient (legacy or post-quantum format).')
     runner = runner or subprocess.run
     executable_lookup = executable_lookup or shutil.which
     age = executable_lookup('age')

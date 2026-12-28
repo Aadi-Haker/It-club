@@ -2,6 +2,7 @@ from pathlib import Path
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
+HOST_SCRIPT_SOURCE = (PROJECT_ROOT / "script.js").read_text(encoding="utf-8")
 RUNNER_SOURCE = (PROJECT_ROOT / "code-lab-legacy.js").read_text(encoding="utf-8")
 WORKER_SOURCE = (PROJECT_ROOT / "code-lab-worker.js").read_text(encoding="utf-8")
 PROGRAMS_SOURCE = (PROJECT_ROOT / "programs.html").read_text(encoding="utf-8")
@@ -40,15 +41,17 @@ def test_runner_bounds_local_payloads_and_marks_truncated_output():
     assert "OUTPUT_TRUNCATION_NOTICE" in RUNNER_SOURCE
 
 
-def test_container_languages_require_verified_local_docker_runtimes():
+def test_four_languages_run_in_the_browser_and_fourteen_use_docker():
+    assert 'code-lab-legacy.js?v=code-lab-docker-v1' in HOST_SCRIPT_SOURCE
     assert 'const localLanguages = new Set(["Python", "JavaScript", "HTML", "SQL"])' in RUNNER_SOURCE
+    assert 'const browserLanguages = new Set(["Python", "JavaScript", "SQL"])' in RUNNER_SOURCE
     assert 'const containerLanguages = new Set(["Java", "C", "C++", "C#", "PHP", "Swift", "Kotlin", "TypeScript", "Go", "Rust", "Scala", "Dart", "R", "Ruby"])' in RUNNER_SOURCE
     assert "verifiedContainerLanguages.has(language)" in RUNNER_SOURCE
     assert 'fetch("/api/local/code-lab/status"' in RUNNER_SOURCE
     assert 'new WebSocket(endpoint)' in RUNNER_SOURCE
     assert "100_000" in RUNNER_SOURCE
     assert 'card.classList.add("language-unavailable")' in RUNNER_SOURCE
-    assert "Unavailable: no local runtime" in RUNNER_SOURCE
+    assert "Local only · Docker runtime unavailable" in RUNNER_SOURCE
     assert 'privacyNoticeTemplate.content.textContent.trim()' in RUNNER_SOURCE
     assert "runRemoteCompiler" not in RUNNER_SOURCE
     assert "runWandbox" not in RUNNER_SOURCE
@@ -58,16 +61,27 @@ def test_container_languages_require_verified_local_docker_runtimes():
     assert 'previewDocument.createElement("meta")' in RUNNER_SOURCE
     assert "connect-src 'none'" in RUNNER_SOURCE
     assert "form-action 'none'" in RUNNER_SOURCE
-    assert "Remote compilers are unavailable" in PROGRAMS_SOURCE
+    assert "Python, JavaScript, SQL, and sandboxed HTML preview run in the browser." in PROGRAMS_SOURCE
+    assert "No code or input is sent to a remote compiler." in PROGRAMS_SOURCE
     assert 'f"{base_origin}/api/local/code-lab/status"' in SECURITY_HEADERS
     assert '"denoland/deno:2.2.3"' in EXECUTION_SOURCE
-    assert "await Deno.stdin.read(buffer)" in RUNNER_SOURCE
-    assert "typescriptBaseUrl" not in RUNNER_SOURCE
-    assert "runTypeScript" not in WORKER_SOURCE
+    assert 'TypeScript: \'console.log("Hello, World!")' in RUNNER_SOURCE
+    assert 'typescriptBaseUrl: TYPESCRIPT_BASE_URL' in RUNNER_SOURCE
+    assert "function runTypeScript" in WORKER_SOURCE
+    assert "async function runPhp" in WORKER_SOURCE
+    assert "async function runR" in WORKER_SOURCE
+    assert "async function runRuby" in WORKER_SOURCE
+    assert "new PhpCliWeb({ version: \"8.4\"" in WORKER_SOURCE
+    assert 'new URL("ruby+stdlib.wasm", data.rubyBaseUrl)' in WORKER_SOURCE
+    assert 'new URL("webr.js", data.webrBaseUrl)' in WORKER_SOURCE
+    assert "new Console({" in WORKER_SOURCE
+    assert "provideInput" in WORKER_SOURCE
+    assert 'kind: "stdin"' in RUNNER_SOURCE
+    assert 'Local only ·' in RUNNER_SOURCE
     assert 'new URL("sql-wasm.js", data.sqljsBaseUrl)' in WORKER_SOURCE
     assert "new SQL.Database()" in WORKER_SOURCE
     assert 'database.create_function("input"' in WORKER_SOURCE
-    assert 'fetch("/code-lab-worker.js?v=worker-2"' in RUNNER_SOURCE
+    assert 'new URL("/code-lab-worker.js?v=worker-3"' in RUNNER_SOURCE
     assert 'new Worker(workerUrl' in RUNNER_SOURCE
     assert "https://emkc.org" not in SECURITY_HEADERS
     assert "https://wandbox.org" not in SECURITY_HEADERS
@@ -80,7 +94,7 @@ def test_python_runner_uses_interactive_terminal_input_without_a_batch_input_box
     assert "pyodide.setStdin({ read, isatty: true })" in WORKER_SOURCE
     assert '"stdin-wait"' in WORKER_SOURCE
     assert 'Atomics.wait' in WORKER_SOURCE
-    assert 'import("/assets/vendor/xterm/xterm.mjs")' in RUNNER_SOURCE
+    assert 'import("/assets/vendor/xterm/xterm.mjs?v=code-lab-lazy-v1")' in RUNNER_SOURCE
     assert 'Program input' not in RUNNER_SOURCE
     assert 'stdinPanel' not in RUNNER_SOURCE
     assert 'if (currentRun) cancelCurrentRun("Run stopped because output was cleared.", "CANCELLED");' in RUNNER_SOURCE

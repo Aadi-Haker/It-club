@@ -75,7 +75,7 @@ class TestStaticSiteRouting:
         status, _, admin = self.get("/admin/")
         assert status == 200
         assert b"Admin Console" in admin
-        assert b"Super Admin or Admin ID" in admin
+        assert b"Super Admin ID or Admin ID" in admin
         assert b'name="username"' in admin
         assert b'value="001"' not in admin
         assert b'name="password"' in admin
@@ -101,15 +101,32 @@ class TestStaticSiteRouting:
         assert page != (PROJECT_ROOT / "index.html").read_bytes()
         assert b"<title>Results" in page
         assert b'id="selectionCheckForm"' in page
-        assert b'name="name"' in page
+        assert b'name="reference"' in page
+        assert b'name="name"' not in page
+        assert b"contact the IT Club team" in page
         assert b'id="selectionResultCard"' in page
         assert b'assets/logo.png' in page
-        assert b'name="reference"' not in page
         assert b'name="class_name"' not in page
         assert b'name="section"' not in page
         assert b"Search Result" in page
         assert b"Verified results" in page
         assert b"No verified results yet" in page
+
+    def test_privacy_notice_is_served_as_an_approval_draft(self):
+        status, content_type, page = self.get("/privacy.html")
+
+        assert status == 200
+        assert content_type == "text/html"
+        assert b"DRAFT" in page
+        assert b"[[APPROVED_RETENTION_PERIOD_AND_START_DATE]]" in page
+        assert b"[[PRIVACY_CONTACT_AND_CHANNEL]]" in page
+
+    def test_sitemap_includes_the_privacy_notice(self):
+        status, content_type, sitemap = self.get("/sitemap.xml")
+
+        assert status == 200
+        assert content_type == "application/xml"
+        assert b"/privacy.html" in sitemap
 
     def test_retired_public_page_is_absent_and_no_public_page_links_to_it(self):
         assert not (PROJECT_ROOT / "donations.html").exists()
@@ -195,21 +212,41 @@ class TestStaticSiteRouting:
             ("/assets/vendor/pyodide/pyodide.js", b"loadPyodide"),
             ("/assets/vendor/sqljs/sql-wasm.js", b"initSqlJs"),
             ("/assets/vendor/typescript/5.9.3/typescript.js", b"transpileModule"),
+            ("/assets/vendor/webr/0.6.1/dist/webr.js", b"Console"),
+            ("/assets/vendor/ruby/wasm-wasi/2.11.1/dist/esm/vm.js", b"RubyVM"),
+            ("/assets/vendor/browser-wasi-shim/0.4.2/dist/index.js", b"WASI"),
+            ("/assets/vendor/php-cli-wasm/0.2.0/PhpCliWeb.mjs", b"provideInput"),
+            ("/assets/vendor/licenses.txt", b"IT Club Code Lab browser runtime notices"),
         ):
             status, _, body = self.get(path)
-            assert status == 200
+            assert status == 200, path
             assert marker in body
 
         assert self.get("/assets/vendor/monaco/vs/loader.js.map")[0] == 404
         assert self.get("/assets/vendor/typescript/5.9.3/typescript.js.map")[0] == 404
         assert self.get("/assets/vendor/sqljs/sql-wasm.wasm")[2].startswith(b"\x00asm")
+        assert self.get("/assets/vendor/webr/0.6.1/dist/R.wasm")[2].startswith(b"\x00asm")
+        assert self.get("/assets/vendor/ruby/3.4-wasm-wasi/2.11.1/dist/ruby+stdlib.wasm")[2].startswith(b"\x00asm")
+        assert self.get("/assets/vendor/licenses/webr-0.6.1.txt")[2].startswith(b"# Software Licensing")
+        assert self.get("/assets/vendor/webr/0.6.1/dist/webr-worker.js.map")[0] == 404
         with urlopen(f"{self.base_url}/code-lab-worker.js") as response:
             worker_policy = response.headers.get("Content-Security-Policy", "")
             assert response.headers.get("Cross-Origin-Resource-Policy") == "same-origin"
             assert "script-src 'self' 'unsafe-eval' 'wasm-unsafe-eval'" in worker_policy
             assert f"{self.base_url}/assets/vendor/pyodide/" in worker_policy
             assert f"{self.base_url}/assets/vendor/sqljs/" in worker_policy
+            assert f"{self.base_url}/assets/vendor/php-cli-wasm/0.2.0/" in worker_policy
+            assert f"{self.base_url}/assets/vendor/webr/0.6.1/" in worker_policy
+            assert f"{self.base_url}/assets/vendor/ruby/3.4-wasm-wasi/2.11.1/" in worker_policy
             assert "/api/" not in worker_policy
+        with urlopen(f"{self.base_url}/assets/vendor/webr/0.6.1/dist/webr-worker.js") as response:
+            worker_policy = response.headers.get("Content-Security-Policy", "")
+            assert response.headers.get("Cross-Origin-Resource-Policy") == "same-origin"
+            assert "script-src 'self' 'unsafe-eval' 'wasm-unsafe-eval'" in worker_policy
+            assert f"{self.base_url}/assets/vendor/webr/0.6.1/" in worker_policy
+        with urlopen(f"{self.base_url}/programs.html") as response:
+            policy = response.headers.get("Content-Security-Policy", "")
+            assert f"{self.base_url}/assets/vendor/php-cli-wasm/0.2.0/" not in policy
         for path in ("/code-runner.js", "/assets/vendor/pyodide/pyodide.js", "/assets/vendor/sqljs/sql-wasm.wasm"):
             with urlopen(f"{self.base_url}{path}") as response:
                 assert response.headers.get("Cross-Origin-Resource-Policy") == "cross-origin"

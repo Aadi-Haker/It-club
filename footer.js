@@ -2,7 +2,7 @@
   const scriptUrl = document.currentScript?.src;
   if (scriptUrl && !document.querySelector('script[data-site-content-script]')) {
     const siteContentScript = document.createElement('script');
-    siteContentScript.src = new URL('site-content.js?v=20261227-theme-colors-v2', scriptUrl).href;
+    siteContentScript.src = new URL('site-content.js?v=privacy-footer-v1', scriptUrl).href;
     siteContentScript.async = false;
     siteContentScript.dataset.siteContentScript = 'true';
     document.head.append(siteContentScript);
@@ -50,6 +50,7 @@
           <li><a href="team.html">Our Team</a></li>
           <li><a href="join.html">Join Club</a></li>
           <li><a href="gallery.html">Gallery</a></li>
+          <li><a href="privacy.html">Privacy</a></li>
         </ul>
       </nav>
 

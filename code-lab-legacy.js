@@ -20,7 +20,14 @@
   const OUTPUT_TRUNCATION_NOTICE = `\r\n[Output truncated at ${MAX_OUTPUT_CHARACTERS.toLocaleString()} characters; execution stopped.]`;
   const PYODIDE_BASE_URL = new URL("/assets/vendor/pyodide/", window.location.href).href;
   const SQLJS_BASE_URL = new URL("/assets/vendor/sqljs/", window.location.href).href;
+  const TYPESCRIPT_BASE_URL = new URL("/assets/vendor/typescript/5.9.3/", window.location.href).href;
+  const PHP_BASE_URL = new URL("/assets/vendor/php-cli-wasm/0.2.0/", window.location.href).href;
+  const WEBR_BASE_URL = new URL("/assets/vendor/webr/0.6.1/dist/", window.location.href).href;
+  const RUBY_BASE_URL = new URL("/assets/vendor/ruby/3.4-wasm-wasi/2.11.1/dist/", window.location.href).href;
+  const RUBY_WASI_BASE_URL = new URL("/assets/vendor/ruby/wasm-wasi/2.11.1/", window.location.href).href;
+  const WASI_SHIM_BASE_URL = new URL("/assets/vendor/browser-wasi-shim/0.4.2/", window.location.href).href;
   const localLanguages = new Set(["Python", "JavaScript", "HTML", "SQL"]);
+  const browserLanguages = new Set(["Python", "JavaScript", "SQL"]);
   const containerLanguages = new Set(["Java", "C", "C++", "C#", "PHP", "Swift", "Kotlin", "TypeScript", "Go", "Rust", "Scala", "Dart", "R", "Ruby"]);
   const verifiedContainerLanguages = new Set();
   let language = "Python";
@@ -36,6 +43,8 @@
   let waitingForInput = false;
   let typedInput = "";
   let previewScriptUrls = [];
+  let terminalLoadPromise = null;
+  let monacoLoadPromise = null;
 
   const output = document.createElement("div");
   output.id = "codeOutput";
@@ -131,20 +140,26 @@
   const privacyNotice = document.querySelector(".editor-note");
   const privacyNoticeTemplate = document.getElementById("codeLabPrivacyNotice");
   if (privacyNotice && privacyNoticeTemplate) {
-    const notice = privacyNoticeTemplate.content.textContent.trim().replace(
-      "Python, JavaScript, and TypeScript run in isolated browser workers; TypeScript is transpiled locally without semantic type-checking or module imports.",
-      "Python and JavaScript run in isolated browser workers.",
-    );
-    privacyNotice.textContent = `${notice} Java, C, C++, C#, PHP, Swift, Kotlin, TypeScript, Go, Rust, Scala, Dart, R, and Ruby run only in local isolated Docker containers, and remain disabled until their pinned runtime passes real smoke tests.`;
+    privacyNotice.textContent = privacyNoticeTemplate.content.textContent.trim();
+    const licenseLink = document.createElement("a");
+    licenseLink.href = "/assets/vendor/licenses.txt";
+    licenseLink.textContent = "Runtime licences and download sizes";
+    privacyNotice.append(" ", licenseLink);
     privacyNotice.classList.add("code-lab-local-notice");
   }
 
   document.querySelectorAll(".language-card").forEach((card) => {
+    if (browserLanguages.has(card.dataset.language)) {
+      const hint = card.querySelector("span");
+      if (hint) hint.textContent = "Browser runtime included · Unavailable: Docker runtime";
+      card.setAttribute("aria-label", `${card.dataset.language} runs in your browser; its Docker runtime is unavailable.`);
+      return;
+    }
     if (localLanguages.has(card.dataset.language)) return;
     card.classList.add("language-unavailable");
     const hint = card.querySelector("span");
-    if (hint) hint.textContent = "Unavailable: no local runtime";
-    card.setAttribute("aria-label", `${card.dataset.language} is unavailable because no local execution runtime is enabled.`);
+    if (hint) hint.textContent = "Local only · Docker runtime unavailable";
+    card.setAttribute("aria-label", `${card.dataset.language} is local only and unavailable until its Docker runtime is verified.`);
   });
 
   function applyContainerLanguageStatus(statusData) {
@@ -160,10 +175,10 @@
       else verifiedContainerLanguages.delete(cardLanguage);
       card.classList.toggle("language-unavailable", !ready);
       const hint = card.querySelector("span");
-      if (hint) hint.textContent = ready ? "Docker runtime ready" : `Unavailable: ${unavailableReason || "Docker runtime not verified"}`;
+      if (hint) hint.textContent = ready ? "Local only · Docker runtime ready" : "Local only · Docker runtime unavailable";
       card.setAttribute("aria-label", ready
-        ? `${cardLanguage} is available in a verified isolated Docker runtime.`
-        : `${cardLanguage} is unavailable: ${unavailableReason || "Docker runtime not verified"}`);
+        ? `${cardLanguage} is local only and available in a verified isolated Docker runtime.`
+        : `${cardLanguage} is local only and unavailable: ${unavailableReason || "Docker runtime not verified"}`);
     }
   }
 
@@ -206,16 +221,16 @@ document.querySelector("#largest-form").addEventListener("submit", (event) => {
     C: '#include <stdio.h>\nint main(void) { int a, b, c; puts("Hello, World!"); if (scanf("%d%d%d", &a, &b, &c) != 3) return 1; printf("Largest: %d\\n", a > b ? (a > c ? a : c) : (b > c ? b : c)); return 0; }',
     "C++": '#include <algorithm>\n#include <iostream>\nint main() { int a, b, c; std::cout << "Hello, World!\\n"; if (!(std::cin >> a >> b >> c)) return 1; std::cout << "Largest: " << std::max({a, b, c}) << "\\n"; }',
     "C#": 'using System;\nclass Program { static void Main() { Console.WriteLine("Hello, World!"); int a = int.Parse(Console.ReadLine()!); int b = int.Parse(Console.ReadLine()!); int c = int.Parse(Console.ReadLine()!); Console.WriteLine("Largest: " + Math.Max(a, Math.Max(b, c))); } }',
-    PHP: '<?php echo "Hello, World!\\n"; $a = (int) trim(fgets(STDIN)); $b = (int) trim(fgets(STDIN)); $c = (int) trim(fgets(STDIN)); echo "Largest: ", max($a, $b, $c), "\\n";',
+    PHP: '<?php echo "Hello, World!\\n"; echo "First number: "; $a = (int) trim(fgets(STDIN)); echo "Second number: "; $b = (int) trim(fgets(STDIN)); echo "Third number: "; $c = (int) trim(fgets(STDIN)); echo "Largest: ", max($a, $b, $c), "\\n";',
     Swift: 'print("Hello, World!")\nlet a = Int(readLine() ?? "0") ?? 0\nlet b = Int(readLine() ?? "0") ?? 0\nlet c = Int(readLine() ?? "0") ?? 0\nprint("Largest:", max(a, b, c))',
     Kotlin: 'fun main() { println("Hello, World!"); val a = readln().toInt(); val b = readln().toInt(); val c = readln().toInt(); println("Largest: ${maxOf(a, b, c)}") }',
-    TypeScript: 'const decoder = new TextDecoder();\nlet pendingInput = "";\nasync function readNumber(): Promise<number> {\n  while (!pendingInput.includes("\\n")) {\n    const buffer = new Uint8Array(1024);\n    const count = await Deno.stdin.read(buffer);\n    if (count === null) throw new Error("End of input");\n    pendingInput += decoder.decode(buffer.subarray(0, count), { stream: true });\n  }\n  const end = pendingInput.indexOf("\\n");\n  const line = pendingInput.slice(0, end);\n  pendingInput = pendingInput.slice(end + 1);\n  return Number(line.trim());\n}\nconsole.log("Hello, World!");\nconst first = await readNumber();\nconst second = await readNumber();\nconst third = await readNumber();\nconsole.log("Largest:", Math.max(first, second, third));',
+    TypeScript: 'console.log("Hello, World!");\nconsole.log("First number:"); const first: number = Number(input());\nconsole.log("Second number:"); const second: number = Number(input());\nconsole.log("Third number:"); const third: number = Number(input());\nconsole.log("Largest:", Math.max(first, second, third));',
     Go: 'package main\nimport "fmt"\nfunc main() { var a, b, c int; fmt.Println("Hello, World!"); if _, err := fmt.Scan(&a, &b, &c); err != nil { panic(err) }; if b > a { a = b }; if c > a { a = c }; fmt.Println("Largest:", a) }',
     Rust: 'use std::io::{self, BufRead};\nfn main() { println!("Hello, World!"); let stdin = io::stdin(); let values: Vec<i32> = stdin.lock().lines().take(3).map(|line| line.unwrap().trim().parse().unwrap()).collect(); println!("Largest: {}", values.iter().max().unwrap()); }',
     Scala: 'object Main { def main(args: Array[String]): Unit = { println("Hello, World!"); val values = (1 to 3).map(_ => scala.io.StdIn.readInt()); println(s"Largest: ${values.max}") } }',
     Dart: 'import "dart:io";\nvoid main() { print("Hello, World!"); final values = List.generate(3, (_) => int.parse(stdin.readLineSync()!)); print("Largest: ${values.reduce((a, b) => a > b ? a : b)}"); }',
-    R: 'cat("Hello, World!\\n"); values <- as.integer(readLines("stdin", n = 3)); cat("Largest:", max(values), "\\n")',
-    Ruby: 'puts "Hello, World!"\nvalues = 3.times.map { Integer(gets) }\nputs "Largest: #{values.max}"',
+    R: 'cat("Hello, World!\\n"); first <- as.integer(readline("First number: ")); second <- as.integer(readline("Second number: ")); third <- as.integer(readline("Third number: ")); cat("Largest:", max(first, second, third), "\\n")',
+    Ruby: 'puts "Hello, World!"\nprint "First number: "\nfirst = Integer(gets)\nprint "Second number: "\nsecond = Integer(gets)\nprint "Third number: "\nthird = Integer(gets)\nputs "Largest: #{[first, second, third].max}"',
   };
   for (const languageName of Object.keys(starters)) {
     const starterCard = document.querySelector(`.language-card[data-language="${languageName}"]`);
@@ -356,6 +371,20 @@ document.querySelector("#largest-form").addEventListener("submit", (event) => {
       if (runState.waitingForInput) resumeRunWatchdog(runState);
       return true;
     }
+    if (runState.inputTransport === "message") {
+      const bytes = new TextEncoder().encode(line);
+      const inputCost = bytes.byteLength + (eof ? 0 : 1);
+      if (bytes.byteLength > MAX_TERMINAL_LINE_BYTES || runState.inputBytes + inputCost > MAX_STDIN_BYTES) {
+        writeTerminalOutput("\r\n[Input exceeds the 1 MB per-run limit.]\r\n");
+        if (runState.inputBytes + inputCost > MAX_STDIN_BYTES) cancelCurrentRun("Terminal input exceeded the 1 MB per-run limit.", "INPUT LIMIT");
+        return false;
+      }
+      if (!runState.worker) return false;
+      runState.worker.postMessage({ kind: eof ? "stdin-eof" : "stdin", runId: runState.id, text: line });
+      runState.inputBytes += inputCost;
+      if (runState.waitingForInput) resumeRunWatchdog(runState);
+      return true;
+    }
     const buffer = runState.stdinBuffer;
     if (!buffer) {
       writeTerminalOutput("\r\nInteractive input requires a cross-origin-isolated browser page.\r\n");
@@ -426,11 +455,13 @@ document.querySelector("#largest-form").addEventListener("submit", (event) => {
   }
 
   function loadTerminal() {
+    if (terminal) return Promise.resolve();
+    if (terminalLoadPromise) return terminalLoadPromise;
     const stylesheet = document.createElement("link");
     stylesheet.rel = "stylesheet";
-    stylesheet.href = "/assets/vendor/xterm/xterm.css";
+    stylesheet.href = "/assets/vendor/xterm/xterm.css?v=code-lab-lazy-v1";
     document.head.append(stylesheet);
-    return import("/assets/vendor/xterm/xterm.mjs").then(({ Terminal }) => {
+    terminalLoadPromise = import("/assets/vendor/xterm/xterm.mjs?v=code-lab-lazy-v1").then(({ Terminal }) => {
       terminalHost.replaceChildren();
       terminal = new Terminal({
         allowProposedApi: false,
@@ -451,13 +482,16 @@ document.querySelector("#largest-form").addEventListener("submit", (event) => {
       terminalHost.textContent = terminalOutputBuffer || "The local terminal UI could not load.\r\n";
       if (currentRun && waitingForInput) cancelCurrentRun("Interactive terminal failed to load.", "INPUT UNAVAILABLE");
     });
+    return terminalLoadPromise;
   }
 
   function loadMonaco() {
+    if (monacoEditor) return Promise.resolve();
+    if (monacoLoadPromise) return monacoLoadPromise;
     const script = document.createElement("script");
-    script.src = "/assets/vendor/monaco/vs/loader.js";
+    script.src = "/assets/vendor/monaco/vs/loader.js?v=code-lab-lazy-v1";
     script.async = true;
-    return new Promise((resolve, reject) => {
+    monacoLoadPromise = new Promise((resolve, reject) => {
       script.addEventListener("load", () => {
         const amdRequire = window.require;
         if (typeof amdRequire !== "function") {
@@ -512,6 +546,7 @@ document.querySelector("#largest-form").addEventListener("submit", (event) => {
       script.addEventListener("error", () => reject(new Error("Monaco assets could not be loaded.")), { once: true });
       document.head.append(script);
     });
+    return monacoLoadPromise;
   }
 
   function countLines(value, end) {
@@ -650,11 +685,7 @@ document.querySelector("#largest-form").addEventListener("submit", (event) => {
 
   async function runInSandbox(code, runnerLanguage, signal, runState) {
     if (signal.aborted) return Promise.reject(signal.reason || new Error("Run cancelled."));
-    const response = await fetch("/code-lab-worker.js?v=worker-2", { credentials: "omit", cache: "force-cache", signal });
-    if (!response.ok) throw new Error("The local code worker could not be loaded.");
-    const workerSource = await response.text();
-    if (signal.aborted) throw signal.reason || new Error("Run cancelled.");
-    const workerUrl = URL.createObjectURL(new Blob([workerSource], { type: "text/javascript" }));
+    const workerUrl = new URL("/code-lab-worker.js?v=worker-3", window.location.href);
 
     return new Promise((resolve, reject) => {
       let finished = false;
@@ -667,7 +698,6 @@ document.querySelector("#largest-form").addEventListener("submit", (event) => {
         worker?.removeEventListener("error", onError);
         worker?.removeEventListener("messageerror", onMessageError);
         worker?.terminate();
-        URL.revokeObjectURL(workerUrl);
         runState.worker = null;
         if (error) reject(error);
         else resolve(result);
@@ -688,6 +718,7 @@ document.querySelector("#largest-form").addEventListener("submit", (event) => {
             finish(new Error("Interactive terminal failed to load; input is unavailable."));
             return;
           }
+          if (data.prompt) appendOutput(`${data.prompt}`, runState.id);
           pauseRunWatchdog(runState);
           return;
         }
@@ -736,6 +767,12 @@ document.querySelector("#largest-form").addEventListener("submit", (event) => {
           stdinBuffer: runState.stdinBuffer,
           pyodideBaseUrl: PYODIDE_BASE_URL,
           sqljsBaseUrl: SQLJS_BASE_URL,
+          typescriptBaseUrl: TYPESCRIPT_BASE_URL,
+          phpBaseUrl: PHP_BASE_URL,
+          webrBaseUrl: WEBR_BASE_URL,
+          rubyBaseUrl: RUBY_BASE_URL,
+          rubyWasiBaseUrl: RUBY_WASI_BASE_URL,
+          wasiShimBaseUrl: WASI_SHIM_BASE_URL,
         });
         status.textContent = runnerLanguage === "python" ? "LOADING PYTHON" : "RUNNING";
       } catch (error) {
@@ -825,10 +862,6 @@ document.querySelector("#largest-form").addEventListener("submit", (event) => {
       status.textContent = "ERROR";
       return;
     }
-    if (["JavaScript", "Python", "SQL", ...containerLanguages].includes(language)) {
-      if (!terminal && !terminalLoadFailed) status.textContent = "LOADING TERMINAL";
-    }
-
     status.textContent = "RUNNING";
     run.disabled = true;
     cancel.disabled = false;
@@ -842,14 +875,20 @@ document.querySelector("#largest-form").addEventListener("submit", (event) => {
       activeStartedAt: Date.now(),
       waitingForInput: false,
       inputBytes: 0,
+      inputTransport: language === "R" ? "message" : "shared",
       stdinBuffer: createStdinBuffer(),
     };
     currentRun = runState;
     startRunWatchdog(runState);
 
     try {
+      if (language !== "HTML") {
+        status.textContent = "LOADING TERMINAL";
+        await loadTerminal();
+        if (currentRun !== runState) return;
+      }
       let result = { text: "", error: false, truncated: false };
-      if (language === "JavaScript" || language === "Python" || language === "SQL") {
+      if (browserLanguages.has(language)) {
         if (language === "Python") status.textContent = "LOADING PYTHON";
         result = await runInSandbox(code, language.toLowerCase(), controller.signal, runState);
       } else if (containerLanguages.has(language)) {
@@ -968,8 +1007,14 @@ document.querySelector("#largest-form").addEventListener("submit", (event) => {
     status.textContent = localLanguages.has(language) || verifiedContainerLanguages.has(language) ? "READY" : "UNAVAILABLE";
   }));
 
-  editorTab.addEventListener("click", () => switchCodeLabTab("editor"));
-  outputTab.addEventListener("click", () => switchCodeLabTab("output"));
+  editorTab.addEventListener("click", () => {
+    switchCodeLabTab("editor");
+    void loadMonaco().then(() => { status.textContent = "READY · Monaco editor loaded"; }).catch(() => { status.textContent = "READY · basic editor fallback"; });
+  });
+  outputTab.addEventListener("click", () => {
+    switchCodeLabTab("output");
+    void loadTerminal();
+  });
   editorTab.setAttribute("aria-selected", "true");
   outputTab.setAttribute("aria-selected", "false");
   editorTab.tabIndex = 0;
@@ -1005,10 +1050,14 @@ document.querySelector("#largest-form").addEventListener("submit", (event) => {
       monacoEditor.getAction("editor.action.formatDocument")?.run();
       monacoEditor.focus();
     } else {
-      status.textContent = "Format requires the Monaco editor to load.";
+      status.textContent = "LOADING EDITOR";
+      void loadMonaco().then(() => {
+        monacoEditor?.getAction("editor.action.formatDocument")?.run();
+        monacoEditor?.focus();
+      }).catch(() => { status.textContent = "Format is unavailable; the basic editor remains ready."; });
     }
   });
-  run.disabled = true;
+  run.disabled = false;
   run.addEventListener("click", execute);
 
   const first = document.querySelector('.language-card[data-language="Python"]');
@@ -1021,13 +1070,9 @@ document.querySelector("#largest-form").addEventListener("submit", (event) => {
     } catch {}
   }
 
-  loadTerminal().finally(() => {
-    run.disabled = false;
-    if (terminalLoadFailed) status.textContent = "READY · terminal input unavailable";
-  });
-  loadMonaco().then(() => {
-    status.textContent = "READY · Monaco editor loaded";
-  }).catch(() => {
-    status.textContent = "READY · basic editor fallback";
-  });
+  const warmMonaco = () => {
+    void loadMonaco().then(() => { status.textContent = "READY · Monaco editor loaded"; }).catch(() => { status.textContent = "READY · basic editor fallback"; });
+  };
+  editor.addEventListener("pointerenter", warmMonaco, { once: true });
+  editor.addEventListener("focus", warmMonaco, { once: true });
 })();

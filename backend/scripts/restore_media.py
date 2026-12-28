@@ -23,6 +23,7 @@ from scripts.backup_media import (
     MEDIA_FILENAME,
     media_signature_matches,
 )
+from scripts.backup_utils import minimal_process_environment
 
 
 MAX_MANIFEST_BYTES = 2 * 1024 * 1024
@@ -100,14 +101,7 @@ def _new_output_directory(destination):
 
 
 def _age_environment():
-    environment = dict(os.environ)
-    for key in tuple(environment):
-        if (key.startswith('PG') or key in {
-                'DATABASE_URL', 'APP_SECRET', 'ADMIN_PASSWORD', 'REDIS_URL',
-                'BACKUP_AGE_RECIPIENT', 'AGE_PASSPHRASE',
-        }):
-            environment.pop(key, None)
-    return environment
+    return minimal_process_environment()
 
 
 def _verify_source_snapshot(source_file, expected_sha256, opened_stat):

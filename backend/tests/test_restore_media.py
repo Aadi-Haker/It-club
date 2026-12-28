@@ -110,6 +110,11 @@ def test_restore_decrypts_only_after_ciphertext_digest_verification(tmp_path, mo
     monkeypatch.setenv('DATABASE_URL', 'postgresql://backup-secret')
     monkeypatch.setenv('PGPASSWORD', 'database-password')
     monkeypatch.setenv('BACKUP_AGE_RECIPIENT', AGE_RECIPIENT)
+    monkeypatch.setenv('APP_SECRET', 'application-secret')
+    monkeypatch.setenv('ADMIN_PASSWORD', 'admin-secret')
+    monkeypatch.setenv('ADMIN_TOTP_SECRET', 'totp-secret')
+    monkeypatch.setenv('CELERY_BROKER_URL', 'rediss://worker-secret')
+    monkeypatch.setenv('OTEL_EXPORTER_OTLP_HEADERS', 'authorization=token')
 
     def runner(args, **kwargs):
         calls.append((args, kwargs))
@@ -130,6 +135,7 @@ def test_restore_decrypts_only_after_ciphertext_digest_verification(tmp_path, mo
     assert 'DATABASE_URL' not in calls[0][1]['env']
     assert 'PGPASSWORD' not in calls[0][1]['env']
     assert 'BACKUP_AGE_RECIPIENT' not in calls[0][1]['env']
+    assert not {'APP_SECRET','ADMIN_PASSWORD','ADMIN_TOTP_SECRET','CELERY_BROKER_URL','OTEL_EXPORTER_OTLP_HEADERS'}&calls[0][1]['env'].keys()
     assert not list(temporary_directory.iterdir())
 
 

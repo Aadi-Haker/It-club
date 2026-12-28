@@ -55,6 +55,24 @@ def test_deploy_includes_a_running_backup_scheduler_in_the_image_rollout(tmp_pat
     assert any('scheduler' in command for command in calls if 'up' in command)
 
 
+def test_deploy_starts_scheduler_when_only_personal_data_retention_is_enabled(tmp_path,monkeypatch):
+    environment_file=tmp_path/'.env'
+    environment_file.write_text('BACKUP_SCHEDULE_ENABLED=false\nRETENTION_SCHEDULE_ENABLED=true\n',encoding='utf-8')
+    monkeypatch.setenv('BACKUP_SCHEDULE_ENABLED','false')
+    calls=[]
+
+    def fake_runner(command,**_):
+        calls.append(command)
+        if 'ps' in command and '--status' in command:
+            return CompletedProcess(command,0,'api\nworker\n','')
+        return CompletedProcess(command,0,'','')
+
+    result=deploy_compose('itclub/api:release-2','itclub/api:release-1',env_file=environment_file,runner=fake_runner)
+
+    assert result['status']=='deployed'
+    assert any('scheduler' in command for command in calls if 'up' in command)
+
+
 def test_failed_database_migration_does_not_attempt_an_automatic_rollback():
     calls=[]
 

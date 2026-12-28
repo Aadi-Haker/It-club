@@ -64,7 +64,7 @@ The target diagram intentionally does not include Express, GraphQL, MongoDB, OAu
 | `POST /api/public/memberships` | Public membership form submission. |
 | `POST /api/public/registrations` | Public event registration. |
 | `POST /api/public/contacts` | Public contact form. |
-| `POST /api/public/selection-check` | Public membership/selection lookup; redesign before production due to privacy risk. |
+| `POST /api/public/selection-check` | Public selection lookup by private application reference; legacy 12-character references must be rotated before production. |
 | `GET /api/public/events?limit=…` | Published/completed event list, limited to 50. |
 | `GET /api/public/content/{slug}` | Published text content lookup. |
 | `GET /api/admin/overview` | Counts and latest records; administrator-only. |
@@ -125,7 +125,7 @@ The target diagram intentionally does not include Express, GraphQL, MongoDB, OAu
 ## Security and operations baseline
 
 1. Keep the site/API origin policy narrow; use HTTPS, private database/cache ingress, secrets manager/environment injection, and explicit trusted proxy CIDRs. Keep `.env` files ignored and examples value-free.
-2. Resolve selection-check privacy before production; protect submissions with field-level validation, abuse controls, data minimization, retention/deletion, and a clear notice.
+2. Keep selection checks reference-only; rotate legacy references before production, protect submissions with consent, field-level validation, abuse controls, data minimization, approved retention/deletion, and an approved notice.
 3. Keep admin on a non-public role boundary with secure cookies, CSRF/Origin verification, revocation, login throttling, audit access restrictions, and credential rotation. Public member accounts are not in scope unless approved.
 4. Do not run user code on the API. The new Code Lab should remain editor/catalog-only unless a separately threat-modeled execution service is approved and isolated with CPU/memory/time/network/file limits.
 5. Add structured request-correlated logs without request bodies/secrets, readiness/liveness checks, graceful shutdown, metrics/alerting, DB migration review, encrypted backup, and a tested restore/rollback drill.
@@ -149,7 +149,7 @@ The target diagram intentionally does not include Express, GraphQL, MongoDB, OAu
 
 ## Owner decisions required before implementation
 
-- Confirm whether public selection lookup must remain, and if so which non-guessable verification mechanism is acceptable.
+- Confirm the timing and applicant communication for reissuing legacy 12-character membership references before production.
 - Approve the Code Lab policy: editor-only (recommended default) or a separately designed sandbox; approve whether third-party compiler transmission is prohibited.
 - Confirm accuracy and consent for team names/photos and project claims, and provide privacy/retention language for applications/contact submissions.
 - Confirm whether any applicant/member needs a public account; current evidence supports admin-only management, not public accounts.

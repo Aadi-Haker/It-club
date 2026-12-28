@@ -19,6 +19,8 @@ class Record(Base):
     name: Mapped[str] = mapped_column(String(160), default='')
     email: Mapped[str] = mapped_column(String(254), default='')
     payload: Mapped[dict] = mapped_column(JSON, default=dict)
+    personal_data_ciphertext: Mapped[Optional[dict]] = mapped_column(JSON, nullable=True, default=None)
+    email_lookup_hmac: Mapped[Optional[str]] = mapped_column(String(254), nullable=True, default=None, index=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), onupdate=lambda: datetime.now(timezone.utc))
     deleted_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True, default=None, index=True)
@@ -73,6 +75,21 @@ class BackupRun(Base):
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
 
 
+class IdempotencyRecord(Base):
+    __tablename__ = 'idempotency_records'
+    __table_args__ = (UniqueConstraint('principal_scope','operation','key_digest',name='uq_idempotency_scope_operation_key'),)
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    principal_scope: Mapped[str] = mapped_column(String(120))
+    operation: Mapped[str] = mapped_column(String(120))
+    key_digest: Mapped[str] = mapped_column(String(64))
+    request_digest: Mapped[str] = mapped_column(String(64))
+    result_type: Mapped[Optional[str]] = mapped_column(String(32), nullable=True)
+    result_reference: Mapped[Optional[str]] = mapped_column(String(512), nullable=True)
+    response_status: Mapped[int] = mapped_column(Integer, default=200, server_default='200')
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
+
+
 class Audit(Base):
     __tablename__ = 'audit_logs'
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
@@ -83,7 +100,17 @@ class Audit(Base):
     detail: Mapped[str] = mapped_column(Text, default='')
     role: Mapped[str] = mapped_column(String(16), default='unknown', server_default='unknown')
     page: Mapped[str] = mapped_column(String(256), default='', server_default='')
+    source: Mapped[str] = mapped_column(String(64), default='', server_default='')
+    result: Mapped[str] = mapped_column(String(16), default='success', server_default='success')
+    previous_hash: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
+    entry_hash: Mapped[Optional[str]] = mapped_column(String(64), nullable=True, unique=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
+
+
+class AuditChainHead(Base):
+    __tablename__ = 'audit_chain_heads'
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    entry_hash: Mapped[str] = mapped_column(String(64))
 
 
 class RecycleBinItem(Base):
@@ -101,9 +128,27 @@ class AdminSession(Base):
     __tablename__ = 'admin_sessions'
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     token_hash: Mapped[str] = mapped_column(String(64), unique=True, index=True)
+    family_id: Mapped[Optional[str]] = mapped_column(String(32), nullable=True, unique=True, index=True)
+    generation: Mapped[int] = mapped_column(Integer, default=0, server_default='0')
+    previous_token_hash: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
+    rotated_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     revoked: Mapped[bool] = mapped_column(Boolean, default=False)
     account_id: Mapped[Optional[int]] = mapped_column(ForeignKey('rbac_accounts.id'), nullable=True, index=True)
+    device_label: Mapped[str] = mapped_column(String(120), default='', server_default='')
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
+    last_active_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
+
+
+class PasswordResetToken(Base):
+    __tablename__ = 'password_reset_tokens'
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    account_id: Mapped[int] = mapped_column(ForeignKey('rbac_accounts.id'), index=True)
+    token_hash: Mapped[str] = mapped_column(String(64), unique=True)
+    issued_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
+    consumed_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    invalidated_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
 class RbacAccount(Base):

@@ -2,6 +2,7 @@ import asyncio
 import ipaddress
 import os
 import shutil
+import subprocess
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
@@ -14,6 +15,7 @@ MAX_SOURCE_BYTES = 100_000
 MAX_INPUT_BYTES = 32_000
 MAX_OUTPUT_BYTES = 100_000
 MAX_EXECUTION_SECONDS = 60
+DOCKER_COMMAND_TIMEOUT = 15
 MAX_ACTIVE_CONTAINERS = 2
 CONTAINER_MEMORY = "768m"
 LOCAL_EXECUTION_ENABLED = os.getenv("APP_ENV", "development").strip().lower() != "production"
@@ -40,11 +42,11 @@ DOCKER_LANGUAGES = {
         "import java.util.Scanner; class Main { public static void main(String[] args) { Scanner s = new Scanner(System.in); System.out.println(\"Hello, World!\"); System.out.println(Math.max(s.nextInt(), Math.max(s.nextInt(), s.nextInt()))); } }",
     ),
     "C": _runtime(
-        "gcc:14.3.0-trixie", "main.c", "gcc /tmp/main.c -o /tmp/main; exec /tmp/main",
+        "gcc:14.3.0-trixie", "main.c", "gcc /tmp/main.c -o /tmp/run/main; exec /tmp/run/main",
         '#include <stdio.h>\nint main(void) { int a, b, c; puts("Hello, World!"); if (scanf("%d%d%d", &a, &b, &c) != 3) return 1; printf("%d\\n", a > b ? (a > c ? a : c) : (b > c ? b : c)); return 0; }',
     ),
     "C++": _runtime(
-        "gcc:14.3.0-trixie", "main.cpp", "g++ /tmp/main.cpp -o /tmp/main; exec /tmp/main",
+        "gcc:14.3.0-trixie", "main.cpp", "g++ /tmp/main.cpp -o /tmp/run/main; exec /tmp/run/main",
         '#include <algorithm>\n#include <iostream>\nint main() { int a, b, c; std::cout << "Hello, World!\\n"; if (!(std::cin >> a >> b >> c)) return 1; std::cout << std::max({a, b, c}) << "\\n"; }',
     ),
     "C#": _runtime(
@@ -61,8 +63,8 @@ DOCKER_LANGUAGES = {
         'print("Hello, World!")\nlet a = Int(readLine() ?? "0") ?? 0\nlet b = Int(readLine() ?? "0") ?? 0\nlet c = Int(readLine() ?? "0") ?? 0\nprint(max(a, b, c))',
     ),
     "Kotlin": _runtime(
-        "ghcr.io/poeschl/docker-kotlin:2.0.20", "Main.kt",
-        "kotlinc /tmp/Main.kt -include-runtime -d /tmp/main.jar; exec java -jar /tmp/main.jar",
+        "gmazzo/kotlin:2.0.20-eclipse-temurin-21", "Main.kt",
+        "export JAVA_TOOL_OPTIONS='-Duser.home=/tmp -Djansi.mode=strip'; kotlinc /tmp/Main.kt -include-runtime -d /tmp/main.jar; exec java -Duser.home=/tmp -Djansi.mode=strip -jar /tmp/main.jar",
         'fun main() { println("Hello, World!"); val values = List(3) { readln().toInt() }; println(values.maxOrNull()) }',
     ),
     "TypeScript": _runtime(
@@ -70,15 +72,15 @@ DOCKER_LANGUAGES = {
         'const decoder = new TextDecoder(); let pending = ""; async function readNumber(): Promise<number> { while (!pending.includes("\\n")) { const buffer = new Uint8Array(1024); const count = await Deno.stdin.read(buffer); if (count === null) throw new Error("End of input"); pending += decoder.decode(buffer.subarray(0, count), { stream: true }); } const end = pending.indexOf("\\n"); const line = pending.slice(0, end); pending = pending.slice(end + 1); return Number(line.trim()); } console.log("Hello, World!"); const a = await readNumber(); const b = await readNumber(); const c = await readNumber(); console.log(Math.max(a, b, c));',
     ),
     "Go": _runtime(
-        "golang:1.24.0-alpine3.21", "main.go", "go run /tmp/main.go",
+        "golang:1.24.0-alpine3.21", "main.go", "GOTMPDIR=/tmp/run GOMAXPROCS=1 go run /tmp/main.go",
         'package main\nimport "fmt"\nfunc main() { var a, b, c int; fmt.Println("Hello, World!"); if _, err := fmt.Scan(&a, &b, &c); err != nil { panic(err) }; if b > a { a = b }; if c > a { a = c }; fmt.Println(a) }',
     ),
     "Rust": _runtime(
-        "rust:1.85.0-alpine3.21", "main.rs", "rustc /tmp/main.rs -o /tmp/main; exec /tmp/main",
+        "rust:1.85.0-alpine3.21", "main.rs", "rustc /tmp/main.rs -o /tmp/run/main; exec /tmp/run/main",
         'use std::io::{self, BufRead}; fn main() { println!("Hello, World!"); let stdin = io::stdin(); let values: Vec<i32> = stdin.lock().lines().take(3).map(|line| line.unwrap().trim().parse().unwrap()).collect(); println!("{}", values.iter().max().unwrap()); }',
     ),
     "Scala": _runtime(
-        "sbtscala/scala-sbt:eclipse-temurin-21.0.8_9_1.11.7_3.7.4", "Main.scala", "scala /tmp/Main.scala",
+        "sbtscala/scala-sbt:eclipse-temurin-21.0.8_9_1.11.7_3.7.4", "Main.scala", "export JAVA_TOOL_OPTIONS='-Duser.home=/tmp -Djansi.mode=strip'; scala --server=false /tmp/Main.scala",
         'object Main { def main(args: Array[String]): Unit = { println("Hello, World!"); val values = (1 to 3).map(_ => scala.io.StdIn.readInt()); println(values.max) } }',
     ),
     "Dart": _runtime(
@@ -87,7 +89,7 @@ DOCKER_LANGUAGES = {
     ),
     "R": _runtime(
         "r-base:4.4.3", "main.R", "exec Rscript /tmp/main.R",
-        'cat("Hello, World!\\n"); values <- scan(n = 3, quiet = TRUE); cat(max(values), "\\n", sep = "")',
+        'cat("Hello, World!\\n"); values <- as.integer(readLines(file("stdin"), n = 3)); cat(max(values), "\\n", sep = "")',
     ),
     "Ruby": _runtime(
         "ruby:3.4.2-alpine3.21", "main.rb", "exec ruby /tmp/main.rb",
@@ -119,7 +121,9 @@ def build_container_arguments(language, cidfile, docker_binary="docker"):
         "--network", "none", "--read-only", "--user", "65534:65534", "--cpus=1",
         f"--memory={CONTAINER_MEMORY}", f"--memory-swap={CONTAINER_MEMORY}", "--pids-limit=64",
         "--ulimit", "nofile=256:256", "--cap-drop=ALL", "--security-opt=no-new-privileges",
-        "--tmpfs", "/tmp:rw,nosuid,size=128m,mode=1777", "--env", "HOME=/tmp", "--workdir", "/tmp",
+        "--tmpfs", "/tmp:rw,nosuid,nodev,noexec,size=128m,mode=1777",
+        "--tmpfs", "/tmp/run:rw,exec,nosuid,nodev,size=64m,mode=1777",
+        "--env", "HOME=/tmp", "--workdir", "/tmp",
         "--entrypoint", "sh", runtime.image, "-c", runtime.launcher,
     ]
 
@@ -147,21 +151,24 @@ def is_loopback_browser_request(host, origin, client_host):
     )
 
 
-async def _docker_command(*arguments, timeout=5):
+def _run_docker_command(docker, arguments, timeout):
+    try:
+        process = subprocess.run(
+            [docker, *arguments], stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=timeout, check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired) as error:
+        return None, f"Docker engine is unavailable: {type(error).__name__}."
+    if process.returncode:
+        detail = process.stderr.decode("utf-8", errors="replace").strip().splitlines()
+        return None, (detail[-1][:300] if detail else "Docker command failed.")
+    return process.stdout.decode("utf-8", errors="replace").strip(), None
+
+
+async def _docker_command(*arguments, timeout=DOCKER_COMMAND_TIMEOUT):
     docker = shutil.which("docker")
     if not docker:
         return None, "Docker CLI is not installed or is not on PATH."
-    try:
-        process = await asyncio.create_subprocess_exec(
-            docker, *arguments, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
-        )
-        stdout, stderr = await asyncio.wait_for(process.communicate(), timeout=timeout)
-    except (OSError, asyncio.TimeoutError) as error:
-        return None, f"Docker engine is unavailable: {type(error).__name__}."
-    if process.returncode:
-        detail = stderr.decode("utf-8", errors="replace").strip().splitlines()
-        return None, (detail[-1][:300] if detail else "Docker command failed.")
-    return stdout.decode("utf-8", errors="replace").strip(), None
+    return await asyncio.to_thread(_run_docker_command, docker, arguments, timeout)
 
 
 async def _container_command(language, source, stdin_text="", websocket=None):
@@ -330,11 +337,35 @@ def _expected_smoke_output(result):
 
 async def _probe_runtime(language):
     runtime = DOCKER_LANGUAGES[language]
-    result = await _container_command(language, runtime.smoke_code, runtime.smoke_input)
+    try:
+        result = await _container_command(language, runtime.smoke_code, runtime.smoke_input)
+    except Exception as error:
+        detail = str(error).strip().replace("\n", " ")[:400] or "No additional details."
+        return {
+            "available": False,
+            "reason": f"Smoke test could not start ({type(error).__name__}): {detail}",
+        }
     passed = _expected_smoke_output(result)
+    if passed:
+        return {"available": True, "reason": "Hello World and interactive-input smoke tests passed."}
+    details = []
+    if result.get("timed_out"):
+        details.append(f"exceeded the {MAX_EXECUTION_SECONDS}-second time limit")
+    if result.get("output_limited"):
+        details.append("exceeded the output limit")
+    if result.get("input_limited"):
+        details.append("exceeded the input limit")
+    if result.get("exit_code") != 0:
+        details.append(f"exit code {result.get('exit_code')}")
+    for stream in ("stderr", "stdout"):
+        text = str(result.get(stream, "")).strip()
+        if text:
+            details.append(f"{stream}: {text[-400:]}")
+    if not details:
+        details.append("no diagnostic output")
     return {
-        "available": passed,
-        "reason": "Hello World and interactive-input smoke tests passed." if passed else "Pinned image failed its Hello World/input smoke test; check the image and runtime output.",
+        "available": False,
+        "reason": f"Pinned image failed its Hello World/input smoke test ({'; '.join(details)}).",
     }
 
 
@@ -348,7 +379,7 @@ async def _check_installed_images():
         if now - _last_engine_check < 3:
             return
         _last_engine_check = now
-        engine, error = await _docker_command("info", "--format", "{{.ServerVersion}}")
+        engine, error = await _docker_command("version", "--format", "{{.Server.Version}}")
         if error:
             _engine_error = error
             _docker_version = None
@@ -372,14 +403,26 @@ async def _check_installed_images():
             _status_task = asyncio.create_task(_smoke_check_installed_images())
 
 
+async def _smoke_installed_image(language, image_id):
+    try:
+        result = await _probe_runtime(language)
+    except Exception as error:
+        detail = str(error).strip().replace("\n", " ")[:400] or "No additional details."
+        result = {"available": False, "reason": f"Smoke test could not complete ({type(error).__name__}): {detail}"}
+    _runtime_status[language] = result
+    _smoked_image_ids[language] = image_id
+
+
 async def _smoke_check_installed_images():
+    checks = []
     for language, runtime in DOCKER_LANGUAGES.items():
         state = _runtime_status[language]
         image_id = _runtime_image_ids.get(language)
         if "not installed" in state["reason"] or not image_id or _smoked_image_ids.get(language) == image_id:
             continue
-        _runtime_status[language] = await _probe_runtime(language)
-        _smoked_image_ids[language] = image_id
+        checks.append(_smoke_installed_image(language, image_id))
+    if checks:
+        await asyncio.gather(*checks)
 
 
 async def local_code_lab_status(request: Request):

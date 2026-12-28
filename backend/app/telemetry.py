@@ -44,6 +44,7 @@ _OTEL_LOGGER=None
 _LOG_FIELDS={
     'request_id','method','route','status_code','duration_ms','task_id','task_name',
     'kind','outcome','exception_type','queue_depth','queue_age_seconds',
+    'csp_directive','csp_disposition','csp_blocked_origin',
 }
 _SENSITIVE_ATTRIBUTE_PARTS=(
     'authorization','cookie','password','secret','token','email','phone','body',

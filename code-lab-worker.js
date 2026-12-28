@@ -4,6 +4,8 @@ const MAX_OUTPUT_CHARACTERS = 10_000_000;
 const MAX_OUTPUT_MESSAGE_CHARACTERS = 16_384;
 const STDIN_HEADER_BYTES = 16;
 let started = false;
+let activeRunId = null;
+let activeStdinHandler = null;
 
 function send(runId, message) {
   self.postMessage({ runId, ...message });
@@ -135,6 +137,163 @@ function runJavaScript(data) {
   }
 }
 
+async function runTypeScript(data) {
+  importScripts(new URL("typescript.js", data.typescriptBaseUrl).href);
+  const ts = globalThis.ts;
+  if (!ts) throw new Error("The local TypeScript compiler did not load.");
+  const sourceFile = ts.createSourceFile("snippet.ts", data.code, ts.ScriptTarget.Latest, true);
+  if (ts.isExternalModule(sourceFile)) {
+    send(data.runId, { kind: "error", text: "TypeScript module imports and exports are unavailable in this local runner." });
+    return;
+  }
+  const result = ts.transpileModule(data.code, {
+    reportDiagnostics: true,
+    compilerOptions: {
+      module: ts.ModuleKind.None,
+      target: ts.ScriptTarget.ES2022,
+    },
+  });
+  const diagnostics = (result.diagnostics || []).filter((item) => item.category === ts.DiagnosticCategory.Error);
+  if (diagnostics.length) {
+    const first = diagnostics[0];
+    const firstLine = first.file && Number.isInteger(first.start)
+      ? first.file.getLineAndCharacterOfPosition(first.start).line + 1
+      : undefined;
+    const details = diagnostics.map((item) => {
+      const location = item.file && Number.isInteger(item.start)
+        ? `line ${item.file.getLineAndCharacterOfPosition(item.start).line + 1}: `
+        : "";
+      return `${location}${ts.flattenDiagnosticMessageText(item.messageText, "\n")}`;
+    }).join("\n");
+    send(data.runId, { kind: "error", text: `TypeScript transpilation failed:\n${details}`, line: firstLine });
+    return;
+  }
+  await runJavaScript({ ...data, code: result.outputText });
+}
+
+async function runRuby(data) {
+  const { write, state } = createOutputWriter(data.runId);
+  const [rubyModule, wasiShim, response] = await Promise.all([
+    import(new URL("dist/esm/index.js", data.rubyWasiBaseUrl).href),
+    import(new URL("dist/index.js", data.wasiShimBaseUrl).href),
+    fetch(new URL("ruby+stdlib.wasm", data.rubyBaseUrl)),
+  ]);
+  if (!response.ok) throw new Error("The local Ruby WebAssembly runtime could not be loaded.");
+  const module = await WebAssembly.compile(await response.arrayBuffer());
+  const { WASI, OpenFile, File, PreopenDirectory, ConsoleStdout } = wasiShim;
+  let terminalReader = null;
+  const stdin = new OpenFile(new File([]));
+  stdin.fd_read = (size) => {
+    terminalReader ||= createTerminalInput(data.runId, data.stdinBuffer);
+    const buffer = new Uint8Array(size);
+    const count = terminalReader(buffer);
+    return { ret: 0, data: buffer.subarray(0, count) };
+  };
+  const decoder = new TextDecoder();
+  const writeBytes = (buffer) => write(decoder.decode(buffer, { stream: true }));
+  const stdout = new ConsoleStdout(writeBytes);
+  const stderr = new ConsoleStdout(writeBytes);
+  const wasi = new WASI([], [], [stdin, stdout, stderr, new PreopenDirectory("/", new Map())]);
+  const { vm } = await rubyModule.RubyVM.instantiateModule({ module, wasip1: wasi });
+  send(data.runId, { kind: "runtime-ready" });
+  vm.eval(data.code);
+  if (state.length < MAX_OUTPUT_CHARACTERS) send(data.runId, { kind: "complete" });
+}
+
+async function runPhp(data) {
+  const { write, state } = createOutputWriter(data.runId);
+  const { PhpCliWeb } = await import(new URL("PhpCliWeb.mjs", data.phpBaseUrl).href);
+  const code = data.code.replace(/^\s*<\?php\b/i, "").replace(/\?>\s*$/, "");
+  let terminalReader = null;
+  let php;
+  const readStdinByte = () => {
+    php?.flush();
+    terminalReader ||= createTerminalInput(data.runId, data.stdinBuffer);
+    const buffer = new Uint8Array(1);
+    return terminalReader(buffer) ? buffer[0] : null;
+  };
+  php = new PhpCliWeb({ version: "8.4", code, stdin: readStdinByte });
+  const outputText = (event) => {
+    const value = Array.isArray(event.detail) ? event.detail.join("") : event.detail;
+    if (value) write(value);
+  };
+  php.addEventListener("output", outputText);
+  php.addEventListener("error", outputText);
+  try {
+    await php.binary;
+    send(data.runId, { kind: "runtime-ready" });
+    const exitCode = await php.run();
+    if (exitCode !== 0) throw new Error(`PHP exited with code ${exitCode}.`);
+    if (state.length < MAX_OUTPUT_CHARACTERS) send(data.runId, { kind: "complete" });
+  } finally {
+    activeStdinHandler = null;
+  }
+}
+
+async function runR(data) {
+  globalThis.__dirname = new URL(".", data.webrBaseUrl).pathname;
+  const { Console } = await import(new URL("webr.js", data.webrBaseUrl).href);
+  const { write } = createOutputWriter(data.runId);
+  const sourcePath = `/home/web_user/itclub-code-${data.runId}.R`;
+  const completionMarker = `__ITCLUB_R_DONE_${data.runId}__`;
+  const errorMarker = `__ITCLUB_R_ERROR_${data.runId}__`;
+  let commandSent = false;
+  let runFinished = false;
+  let resolveRun;
+  const finished = new Promise((resolve) => { resolveRun = resolve; });
+  let consoleClient;
+  const finish = (error) => {
+    if (runFinished) return;
+    runFinished = true;
+    activeStdinHandler = null;
+    if (error) send(data.runId, { kind: "error", text: error });
+    else send(data.runId, { kind: "complete" });
+    resolveRun();
+  };
+  consoleClient = new Console({
+    stdout: (line) => {
+      const text = String(line);
+      const errorIndex = text.indexOf(errorMarker);
+      if (errorIndex !== -1) {
+        finish(`R error: ${text.slice(errorIndex + errorMarker.length).trim()}`);
+        return;
+      }
+      const completionIndex = text.indexOf(completionMarker);
+      if (completionIndex !== -1) {
+        const output = `${text.slice(0, completionIndex)}${text.slice(completionIndex + completionMarker.length)}`;
+        if (output) write(output);
+        finish();
+        return;
+      }
+      write(text);
+    },
+    stderr: write,
+    prompt: (prompt) => {
+      if (!commandSent) {
+        commandSent = true;
+        send(data.runId, { kind: "runtime-ready" });
+        consoleClient.stdin(`tryCatch(source("${sourcePath}", echo=FALSE), error=function(e) cat("\\n${errorMarker}", conditionMessage(e), "\\n")); cat("\\n${completionMarker}\\n")`);
+        return;
+      }
+      write(prompt);
+      send(data.runId, { kind: "stdin-wait", prompt: "" });
+    },
+  }, {
+    baseUrl: data.webrBaseUrl,
+    repoUrl: data.webrBaseUrl,
+  });
+  await consoleClient.webR.init();
+  await consoleClient.webR.FS.writeFile(sourcePath, new TextEncoder().encode(data.code));
+  activeStdinHandler = ({ text, eof }) => consoleClient.stdin(eof ? "" : text);
+  consoleClient.run();
+  try {
+    await finished;
+  } finally {
+    activeStdinHandler = null;
+    consoleClient.webR.close();
+  }
+}
+
 async function runSql(data) {
   const { write, state } = createOutputWriter(data.runId);
   let terminalReader = null;
@@ -175,13 +334,31 @@ async function runSql(data) {
   if (state.length < MAX_OUTPUT_CHARACTERS) send(data.runId, { kind: "complete" });
 }
 
+async function provideInput(data) {
+  if ((data?.kind === "stdin" || data?.kind === "stdin-eof") && data.runId === activeRunId && activeStdinHandler) {
+    try {
+      await activeStdinHandler({ text: data.text || "", eof: data.kind === "stdin-eof" });
+    } catch (error) {
+      send(data.runId, { kind: "error", text: String(error) });
+    }
+    return true;
+  }
+  return false;
+}
+
 self.onmessage = async ({ data }) => {
+  if (await provideInput(data)) return;
   if (data?.kind !== "run" || started) return;
   started = true;
+  activeRunId = data.runId;
   try {
     if (data.language === "python") await runPython(data);
     else if (data.language === "javascript") await runJavaScript(data);
     else if (data.language === "sql") await runSql(data);
+    else if (data.language === "typescript") await runTypeScript(data);
+    else if (data.language === "php") await runPhp(data);
+    else if (data.language === "r") await runR(data);
+    else if (data.language === "ruby") await runRuby(data);
     else throw new Error("This local worker does not support the selected language.");
   } catch (error) {
     send(data.runId, { kind: "error", text: String(error) });

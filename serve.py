@@ -41,7 +41,7 @@ STATIC_ASSET_SUFFIXES = {
 }
 PUBLIC_SITE_FILES = {
     "404.html", "500.html", "code-lab-legacy.js", "community.html", "code-runner.html", "code-runner.js", "events.html", "gallery.css", "gallery.html", "gallery.js",
-    "footer.css", "footer.js", "index.html", "join.html", "programs.html", "results.html", "script.js", "site-content.js", "sitemap.xml",
+    "footer.css", "footer.js", "index.html", "join.html", "privacy.html", "programs.html", "results.html", "script.js", "site-content.js", "sitemap.xml",
     "styles.css", "team.html",
 }
 PUBLIC_SITE_FILES.add("code-lab-worker.js")
@@ -61,12 +61,51 @@ PINNED_SINGLE_ASSET_FILES = {
         "assets/vendor/typescript/5.9.3/typescript.js",
         "frontend/node_modules/typescript/lib/typescript.js",
     ),
+    "/assets/vendor/licenses/typescript-5.9.3.txt": (
+        "assets/vendor/licenses/typescript-5.9.3.txt",
+        "frontend/node_modules/typescript/LICENSE.txt",
+    ),
+    "/assets/vendor/licenses/php-cli-wasm-0.2.0-apache.txt": (
+        "assets/vendor/licenses/php-cli-wasm-0.2.0-apache.txt",
+        "frontend/node_modules/php-cli-wasm/LICENSE",
+    ),
+    "/assets/vendor/licenses/php-cli-wasm-0.2.0-gpl.txt": (
+        "assets/vendor/licenses/php-cli-wasm-0.2.0-gpl.txt",
+        "frontend/node_modules/php-cli-wasm/LICENSE-GPL",
+    ),
+    "/assets/vendor/licenses/php-cli-wasm-0.2.0-notice.txt": (
+        "assets/vendor/licenses/php-cli-wasm-0.2.0-notice.txt",
+        "frontend/node_modules/php-cli-wasm/NOTICE",
+    ),
+    "/assets/vendor/licenses/webr-0.6.1.txt": (
+        "assets/vendor/licenses/webr-0.6.1.txt",
+        "frontend/node_modules/webr/LICENSE.md",
+    ),
+    "/assets/vendor/licenses/ruby-3.4-wasm-wasi.txt": (
+        "assets/vendor/licenses/ruby-3.4-wasm-wasi.txt",
+        "frontend/node_modules/@ruby/3.4-wasm-wasi/dist/LICENSE",
+    ),
 }
 MONACO_ASSET_PREFIX = "/assets/vendor/monaco/vs/"
 PYODIDE_ASSET_PREFIX = "/assets/vendor/pyodide/"
 SQLJS_ASSET_PREFIX = "/assets/vendor/sqljs/"
+WEBR_ASSET_PREFIX = "/assets/vendor/webr/0.6.1/"
+RUBY_ASSET_PREFIX = "/assets/vendor/ruby/3.4-wasm-wasi/2.11.1/"
+RUBY_WASI_ASSET_PREFIX = "/assets/vendor/ruby/wasm-wasi/2.11.1/"
+WASI_SHIM_ASSET_PREFIX = "/assets/vendor/browser-wasi-shim/0.4.2/"
+PHP_CLI_WASM_ASSET_PREFIX = "/assets/vendor/php-cli-wasm/0.2.0/"
+CODE_LAB_VENDOR_PREFIXES = (
+    MONACO_ASSET_PREFIX,
+    PYODIDE_ASSET_PREFIX,
+    SQLJS_ASSET_PREFIX,
+    WEBR_ASSET_PREFIX,
+    RUBY_ASSET_PREFIX,
+    RUBY_WASI_ASSET_PREFIX,
+    WASI_SHIM_ASSET_PREFIX,
+    PHP_CLI_WASM_ASSET_PREFIX,
+)
 CODE_LAB_VENDOR_SUFFIXES = {".css", ".data", ".gif", ".js", ".json", ".mjs", ".png", ".svg", ".ttf", ".wasm", ".webp", ".woff", ".woff2", ".zip"}
-SITEMAP_PATHS = ("/", "/events.html", "/programs.html", "/team.html", "/results.html", "/community.html", "/join.html", "/gallery.html")
+SITEMAP_PATHS = ("/", "/events.html", "/programs.html", "/team.html", "/results.html", "/community.html", "/join.html", "/gallery.html", "/privacy.html")
 
 
 def build_sitemap(base_url):
@@ -81,6 +120,8 @@ def build_sitemap(base_url):
 
 
 class ITClubRequestHandler(SimpleHTTPRequestHandler):
+    extensions_map = {**SimpleHTTPRequestHandler.extensions_map, ".js": "text/javascript", ".mjs": "text/javascript"}
+
     def translate_path(self, path):
         request_path = urlsplit(path).path
         if request_path in PINNED_SINGLE_ASSET_FILES:
@@ -90,7 +131,7 @@ class ITClubRequestHandler(SimpleHTTPRequestHandler):
                 if resolved.is_relative_to(site_root) and resolved.is_file():
                     return str(resolved)
             return str(site_root / "__missing_pinned_asset__")
-        vendor_prefix = next((prefix for prefix in (MONACO_ASSET_PREFIX, PYODIDE_ASSET_PREFIX, SQLJS_ASSET_PREFIX) if request_path.startswith(prefix)), None)
+        vendor_prefix = next((prefix for prefix in CODE_LAB_VENDOR_PREFIXES if request_path.startswith(prefix)), None)
         if vendor_prefix:
             site_root = Path(self.directory).resolve()
             relative = PurePosixPath(request_path[len(vendor_prefix):])
@@ -98,13 +139,16 @@ class ITClubRequestHandler(SimpleHTTPRequestHandler):
                 return str(site_root / "__missing_code_lab_asset__")
             if relative.suffix.lower() not in CODE_LAB_VENDOR_SUFFIXES or relative.suffix.lower() == ".map":
                 return str(site_root / "__missing_code_lab_asset__")
-            roots = (
-                ("assets/vendor/monaco/vs", "frontend/node_modules/monaco-editor/min/vs")
-                if vendor_prefix == MONACO_ASSET_PREFIX
-                else ("assets/vendor/pyodide", "frontend/node_modules/pyodide")
-                if vendor_prefix == PYODIDE_ASSET_PREFIX
-                else ("assets/vendor/sqljs", "frontend/node_modules/sql.js/dist")
-            )
+            roots = {
+                MONACO_ASSET_PREFIX: ("assets/vendor/monaco/vs", "frontend/node_modules/monaco-editor/min/vs"),
+                PYODIDE_ASSET_PREFIX: ("assets/vendor/pyodide", "frontend/node_modules/pyodide"),
+                SQLJS_ASSET_PREFIX: ("assets/vendor/sqljs", "frontend/node_modules/sql.js/dist"),
+                WEBR_ASSET_PREFIX: ("assets/vendor/webr/0.6.1", "frontend/node_modules/webr"),
+                RUBY_ASSET_PREFIX: ("assets/vendor/ruby/3.4-wasm-wasi/2.11.1", "frontend/node_modules/@ruby/3.4-wasm-wasi"),
+                RUBY_WASI_ASSET_PREFIX: ("assets/vendor/ruby/wasm-wasi/2.11.1", "frontend/node_modules/@ruby/wasm-wasi"),
+                WASI_SHIM_ASSET_PREFIX: ("assets/vendor/browser-wasi-shim/0.4.2", "frontend/node_modules/@bjorn3/browser_wasi_shim"),
+                PHP_CLI_WASM_ASSET_PREFIX: ("assets/vendor/php-cli-wasm/0.2.0", "frontend/node_modules/php-cli-wasm"),
+            }[vendor_prefix]
             for root in roots:
                 resolved_root = (site_root / root).resolve()
                 resolved = (resolved_root / Path(*relative.parts)).resolve()
@@ -114,7 +158,7 @@ class ITClubRequestHandler(SimpleHTTPRequestHandler):
         return super().translate_path(path)
 
     def _is_private_request(self, request_path):
-        if request_path in PINNED_SINGLE_ASSET_FILES or request_path.startswith((MONACO_ASSET_PREFIX, PYODIDE_ASSET_PREFIX, SQLJS_ASSET_PREFIX)):
+        if request_path in PINNED_SINGLE_ASSET_FILES or request_path.startswith(CODE_LAB_VENDOR_PREFIXES):
             site_root = Path(self.directory).resolve()
             asset = Path(self.translate_path(request_path)).resolve()
             return not asset.is_relative_to(site_root) or not asset.is_file()
@@ -202,13 +246,13 @@ class ITClubRequestHandler(SimpleHTTPRequestHandler):
             self.send_header("Cross-Origin-Opener-Policy", "same-origin")
         if request_path == "/code-runner.js" or request_path.startswith(("/assets/vendor/pyodide/", "/assets/vendor/sqljs/")):
             self.send_header("Cross-Origin-Resource-Policy", "cross-origin")
-        elif request_path.startswith("/assets/vendor/typescript/"):
+        elif request_path.startswith(("/assets/vendor/typescript/", WEBR_ASSET_PREFIX, RUBY_ASSET_PREFIX, RUBY_WASI_ASSET_PREFIX, WASI_SHIM_ASSET_PREFIX, PHP_CLI_WASM_ASSET_PREFIX)):
             self.send_header("Cross-Origin-Resource-Policy", "same-origin")
         page_path = Path(self.translate_path(request_path))
         if page_path.is_dir() and (page_path / "index.html").is_file():
             page_path = page_path / "index.html"
             request_path = f"{request_path.rstrip('/')}/index.html" if request_path != "/" else "/index.html"
-        if request_path == "/code-lab-worker.js":
+        if request_path in {"/code-lab-worker.js", f"{WEBR_ASSET_PREFIX}dist/webr-worker.js"}:
             origin = f"http://{self.headers.get('Host', '127.0.0.1')}"
             self.send_header("Content-Security-Policy", code_lab_worker_content_security_policy(origin))
             self.send_header("Cross-Origin-Resource-Policy", "same-origin")

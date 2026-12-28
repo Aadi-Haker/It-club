@@ -1,11 +1,89 @@
 // IT Club website interactions. Official records are submitted to the backend API;
 // browser storage is used only for the visual theme preference.
-const sharedFooterScript=document.createElement('script');sharedFooterScript.src=new URL('footer.js?v=20261227-theme-colors-v2',document.currentScript?.src||location.href).href;sharedFooterScript.async=false;document.head.append(sharedFooterScript);
+const sharedFooterScript=document.createElement('script');sharedFooterScript.src=new URL('footer.js?v=privacy-footer-v1',document.currentScript?.src||location.href).href;sharedFooterScript.async=false;document.head.append(sharedFooterScript);
 if(new URLSearchParams(location.search).get('admin-preview')==='1'&&window.parent!==window){const previewBridgeScript=document.createElement('script');previewBridgeScript.src=new URL('admin-preview-bridge.js',document.currentScript?.src||location.href).href;document.head.append(previewBridgeScript);}
 const localApiPort=['3000','8080'].includes(location.port)?'18001':(location.port||'18001');
 const localApiBase=['localhost','127.0.0.1'].includes(location.hostname)?`${location.protocol}//${location.hostname}:${localApiPort}`:'';
 const configuredApiBase=typeof window.ITCLUB_API_BASE==='string'?window.ITCLUB_API_BASE:localApiBase;
 const API_BASE = configuredApiBase.replace(/\/+$/, '');
+const publicPrefetchPaths=new Set(['/','/index.html','/community.html','/events.html','/gallery.html','/join.html','/privacy.html','/programs.html','/results.html','/team.html']);
+const prefetchedPublicPages=new Set(),prefetchTimers=new WeakMap();
+function prefetchPublicPage(candidate){
+ if(navigator.connection?.saveData||['slow-2g','2g'].includes(navigator.connection?.effectiveType)||document.visibilityState!=='visible')return;
+ const href=candidate instanceof HTMLAnchorElement?candidate.href:candidate?.dataset?.href;
+ if(!href||candidate.hasAttribute?.('download')||candidate.target&&candidate.target!=='_self'||candidate.relList?.contains('external'))return;
+ let target;try{target=new URL(href,location.href);}catch{return;}
+ if(target.origin!==location.origin||target.search||!publicPrefetchPaths.has(target.pathname.toLowerCase()))return;
+ const currentPath=location.pathname.toLowerCase()==='/'?'/index.html':location.pathname.toLowerCase();
+ const targetPath=target.pathname.toLowerCase()==='/'?'/index.html':target.pathname.toLowerCase();
+ if(targetPath===currentPath)return;
+ target.hash='';
+ if(prefetchedPublicPages.has(target.href))return;
+ prefetchedPublicPages.add(target.href);
+ const hint=document.createElement('link');hint.rel='prefetch';hint.href=target.href;document.head.append(hint);
+}
+document.addEventListener('pointerover',event=>{
+ if(event.pointerType==='touch'||!(event.target instanceof Element))return;
+ const candidate=event.target.closest('a[href], [data-href]');
+ if(!candidate||candidate.contains(event.relatedTarget))return;
+ prefetchTimers.set(candidate,window.setTimeout(()=>prefetchPublicPage(candidate),100));
+});
+document.addEventListener('pointerout',event=>{
+ if(!(event.target instanceof Element))return;
+ const candidate=event.target.closest('a[href], [data-href]');
+ if(!candidate||candidate.contains(event.relatedTarget))return;
+ window.clearTimeout(prefetchTimers.get(candidate));prefetchTimers.delete(candidate);
+});
+document.addEventListener('focusin',event=>{
+ if(event.target instanceof Element){const candidate=event.target.closest('a[href], [data-href]');if(candidate)prefetchPublicPage(candidate);}
+});
+document.addEventListener('visibilitychange',()=>document.body?.classList.toggle('page-hidden',document.hidden));
+const ghostTerminalTrigger=document.querySelector('.terminal-trigger'),ghostTerminalRoot=document.getElementById('ghostTerminal');
+if(ghostTerminalTrigger&&ghostTerminalRoot){
+ let ghostTerminalReady=false,ghostTerminalPromise=null,ghostActivationPending=false;
+ function loadGhostTerminal(){
+  if(ghostTerminalReady)return Promise.resolve();
+  if(ghostTerminalPromise)return ghostTerminalPromise;
+  ghostTerminalPromise=new Promise((resolve,reject)=>{
+   const script=document.createElement('script');script.src=new URL('/ghost-terminal.js?v=browser-simulation-v1',location.origin).href;script.async=true;
+   script.addEventListener('load',()=>{ghostTerminalReady=true;resolve();},{once:true});
+   script.addEventListener('error',()=>reject(new Error('The terminal interface could not be loaded.')),{once:true});
+   document.head.append(script);
+  }).catch(error=>{ghostTerminalPromise=null;throw error;});
+  return ghostTerminalPromise;
+ }
+ const warmGhostTerminal=()=>{void loadGhostTerminal().catch(()=>{});};
+ ghostTerminalTrigger.addEventListener('pointerenter',warmGhostTerminal,{once:true});
+ ghostTerminalTrigger.addEventListener('focus',warmGhostTerminal,{once:true});
+ ghostTerminalTrigger.addEventListener('click',event=>{
+  if(ghostTerminalReady)return;
+  event.preventDefault();if(ghostActivationPending)return;
+  ghostActivationPending=true;
+  void loadGhostTerminal().then(()=>ghostTerminalTrigger.click()).catch(()=>showToast('The terminal interface could not be loaded. Please try again.')).finally(()=>{ghostActivationPending=false;});
+ });
+}
+if('IntersectionObserver' in window){
+ const selectionCards=new Set(),selectionInViewport=new WeakMap();
+ const selectionObserver=new IntersectionObserver(entries=>entries.forEach(entry=>{
+  selectionInViewport.set(entry.target,entry.isIntersecting);
+  entry.target.classList.toggle('animation-paused',document.hidden||!entry.isIntersecting);
+ }));
+ const observeSelectionCards=node=>{
+  if(!(node instanceof Element))return;
+  const cards=[...(node.matches('.selection-result-card')?[node]:[]),...node.querySelectorAll('.selection-result-card')];
+  cards.forEach(card=>{if(selectionCards.has(card))return;selectionCards.add(card);selectionObserver.observe(card);});
+ };
+ const unobserveSelectionCards=node=>{
+  if(!(node instanceof Element))return;
+  const cards=[...(node.matches('.selection-result-card')?[node]:[]),...node.querySelectorAll('.selection-result-card')];
+  cards.forEach(card=>{selectionObserver.unobserve(card);selectionCards.delete(card);selectionInViewport.delete(card);});
+ };
+ document.querySelectorAll('.selection-result-card').forEach(observeSelectionCards);
+ new MutationObserver(records=>records.forEach(record=>{
+  record.addedNodes.forEach(observeSelectionCards);record.removedNodes.forEach(unobserveSelectionCards);
+ })).observe(document.body,{childList:true,subtree:true});
+ document.addEventListener('visibilitychange',()=>selectionCards.forEach(card=>card.classList.toggle('animation-paused',document.hidden||!selectionInViewport.get(card))));
+}
 document.querySelectorAll('img[src="assets/logo.jpeg"],img[src="/assets/logo.jpeg"]').forEach(image=>{image.src='assets/logo.png';});
 const mobileToggle=document.getElementById('mobileToggle'),navLinks=document.getElementById('navLinks');
 if(navLinks){
@@ -147,13 +225,17 @@ document.querySelectorAll('.team-photo').forEach(image=>{image.addEventListener(
 const toast=document.getElementById('toast');function showToast(msg){if(!toast)return;toast.textContent=msg;toast.classList.add('show');setTimeout(()=>toast.classList.remove('show'),3500);}
 function showSubmissionError(target,error){if(!target){showToast(error?.message||'Submission failed. Please try again.');return;}target.textContent=error?.message||'Submission failed. Please try again.';target.hidden=false;}
 function showReferenceSuccess(panel,message,reference){if(!panel||typeof reference!=='string'||!reference)return false;panel.replaceChildren();panel.dataset.result='success';const heading=document.createElement('h3');heading.textContent='Submission received';const description=document.createElement('p');description.textContent=message;const row=document.createElement('div');row.className='reference-copy-row';const label=document.createElement('span');label.textContent='Reference';const value=document.createElement('code');value.className='reference-copy-value';value.textContent=reference;const button=document.createElement('button');button.type='button';button.className='btn btn-dark btn-sm';button.textContent='Copy reference';const copyStatus=document.createElement('p');copyStatus.className='reference-copy-status';copyStatus.setAttribute('aria-live','polite');button.addEventListener('click',async()=>{try{if(navigator.clipboard?.writeText)await navigator.clipboard.writeText(reference);else throw new Error('Clipboard access is unavailable');copyStatus.textContent='Reference copied.';}catch{const fallback=document.createElement('textarea');fallback.value=reference;fallback.setAttribute('readonly','');fallback.style.position='fixed';fallback.style.opacity='0';document.body.append(fallback);fallback.select();let copied=false;try{copied=Boolean(document.execCommand?.('copy'));}finally{fallback.remove();}copyStatus.textContent=copied?'Reference copied.':'Copy failed. Select and copy the reference manually.';}});row.append(label,value,button);const warning=document.createElement('p');warning.className='reference-save-warning';warning.textContent='Save this reference for your records. You may need it for follow-up, and it will not be shown again after you leave this page.';panel.append(heading,description,row,warning,copyStatus);panel.hidden=false;panel.focus({preventScroll:true});panel.scrollIntoView({behavior:matchMedia('(prefers-reduced-motion: reduce)').matches?'auto':'smooth',block:'center'});return true;}
-async function apiPost(path,body){const r=await fetch(API_BASE+path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body),credentials:'include'});const data=await r.json().catch(()=>({detail:'Unexpected server response'}));if(!r.ok)throw new Error(data.detail||'Submission failed');return data;}
+const publicCreateKeys=new WeakMap();
+function newPublicIdempotencyKey(){if(window.crypto?.randomUUID)return window.crypto.randomUUID();if(window.crypto?.getRandomValues){const bytes=new Uint8Array(24);window.crypto.getRandomValues(bytes);return Array.from(bytes,value=>value.toString(16).padStart(2,'0')).join('');}throw new Error('Secure request keys are unavailable in this browser.');}
+async function apiPost(path,body,idempotencyKey=''){const headers={'Content-Type':'application/json'};if(idempotencyKey)headers['Idempotency-Key']=idempotencyKey;const r=await fetch(API_BASE+path,{method:'POST',headers,body:JSON.stringify(body),credentials:'include',cache:'no-store'});const data=await r.json().catch(()=>({detail:'Unexpected server response'}));if(!r.ok)throw new Error(data.detail||'Submission failed');return data;}
+async function publicCreatePost(form,path,body){const serialized=JSON.stringify(body);let state=publicCreateKeys.get(form);if(!state||state.body!==serialized){state={body:serialized,key:newPublicIdempotencyKey()};publicCreateKeys.set(form,state);}return apiPost(path,body,state.key);}
 function formValues(form){return Object.fromEntries(new FormData(form).entries());}
 const eventTabs=document.querySelectorAll('.tab-btn[data-tab]'),eventsGrid=document.getElementById('eventsGrid'),eventsEmpty=document.getElementById('eventsEmpty');
 let activeEventTab=document.querySelector('.tab-btn[data-tab].active')?.dataset.tab||'upcoming';
 function applyEventTab(){eventsGrid?.querySelectorAll('.event-card:not(.event-skeleton)').forEach(card=>card.classList.toggle('hidden',card.dataset.category!==activeEventTab));}
 eventTabs.forEach(btn=>btn.addEventListener('click',()=>{eventTabs.forEach(tab=>{const active=tab===btn;tab.classList.toggle('active',active);tab.setAttribute('aria-pressed',String(active));});activeEventTab=btn.dataset.tab||'upcoming';applyEventTab();}));
-async function getPublicEvents(){const r=await fetch(API_BASE+'/api/public/events?limit=50',{headers:{Accept:'application/json'},credentials:'omit'});if(!r.ok)throw new Error('Events are unavailable.');const events=await r.json();if(!Array.isArray(events))throw new Error('Unexpected events response.');return events.filter(event=>event&&typeof event.id==='string'&&event.id&&typeof event.title==='string'&&event.title.trim());}
+let publicEventsRequest=null;
+async function getPublicEvents(){if(!publicEventsRequest)publicEventsRequest=(async()=>{const r=await fetch(API_BASE+'/api/public/events?limit=50',{headers:{Accept:'application/json'},credentials:'omit'});if(!r.ok)throw new Error('Events are unavailable.');const events=await r.json();if(!Array.isArray(events))throw new Error('Unexpected events response.');return events.filter(event=>event&&typeof event.id==='string'&&event.id&&typeof event.title==='string'&&event.title.trim());})();try{return await publicEventsRequest;}catch(error){publicEventsRequest=null;throw error;}}
 function makeEventCard(event){
  const category=event.status==='completed'?'past':'upcoming',article=document.createElement('article');article.className='event-card';article.dataset.category=category;article.dataset.eventId=event.id;article.dataset.order=String(Number.isInteger(event.order)?event.order:0);
  const meta=document.createElement('div');meta.className='event-meta';const tag=document.createElement('span');tag.className='pill-tag'+(category==='past'?' muted':'');tag.textContent=category==='past'?'Completed':'Upcoming';meta.append(tag);
@@ -179,37 +261,35 @@ const modal=document.getElementById('registerModal'),registerForm=document.getEl
 document.addEventListener('click',e=>{if(!(e.target instanceof Element))return;const b=e.target.closest('[data-register-event]');if(!b||!modal)return;const eventId=b.dataset.registerEvent,title=b.dataset.eventTitle;if(!eventId)return;document.getElementById('registerModalTitle').textContent='Register: '+(title||'Event');document.getElementById('registerEventId').value=eventId;modal.classList.add('open');modal.setAttribute('aria-hidden','false');});
 document.querySelectorAll('[data-close-modal]').forEach(b=>b.addEventListener('click',()=>{modal?.classList.remove('open');modal?.setAttribute('aria-hidden','true');}));
 if(modal)modal.addEventListener('click',e=>{if(e.target===modal){modal.classList.remove('open');modal.setAttribute('aria-hidden','true');}});
-if(registerForm)registerForm.addEventListener('submit',async e=>{e.preventDefault();const v=formValues(registerForm),errorPanel=document.getElementById('registrationFormError'),successPanel=document.getElementById('registrationSuccess'),submitButton=registerForm.querySelector('button[type="submit"]');if(errorPanel)errorPanel.hidden=true;if(submitButton)submitButton.disabled=true;try{const result=await apiPost('/api/public/registrations',{name:v.name,email:v.email,website:v.itclub_form_check??'',data:{event_id:v.event_id,class:v.class_name,section:v.section,stream:v.stream}});if(!showReferenceSuccess(successPanel,'Your event registration was received.',result.id))throw new Error('Registration was received, but its reference could not be displayed. Contact the IT Club team.');registerForm.reset();modal.classList.remove('open');modal.setAttribute('aria-hidden','true');}catch(err){showSubmissionError(errorPanel,err);}finally{if(submitButton)submitButton.disabled=false;}});
-const joinForm=document.getElementById('joinPageForm');if(joinForm)joinForm.addEventListener('submit',async e=>{e.preventDefault();const v=formValues(joinForm),errorPanel=document.getElementById('joinFormError'),successPanel=document.getElementById('membershipSuccess'),submitButton=joinForm.querySelector('button[type="submit"]');if(errorPanel)errorPanel.hidden=true;if(submitButton)submitButton.disabled=true;try{const result=await apiPost('/api/public/memberships',{name:v.name,email:v.email,website:v.itclub_form_check??'',data:{phone:v.phone,class:v.class_name,section:v.section,stream:v.stream,interest:v.interest,portfolio:v.portfolio,motivation:v.motivation}});if(!showReferenceSuccess(successPanel,'Your membership application was received.',result.id))throw new Error('Application was received, but its reference could not be displayed. Contact the IT Club team.');joinForm.reset();}catch(err){showSubmissionError(errorPanel,err);}finally{if(submitButton)submitButton.disabled=false;}});
+if(registerForm)registerForm.addEventListener('submit',async e=>{e.preventDefault();const v=formValues(registerForm),errorPanel=document.getElementById('registrationFormError'),successPanel=document.getElementById('registrationSuccess'),submitButton=registerForm.querySelector('button[type="submit"]');if(errorPanel)errorPanel.hidden=true;if(submitButton)submitButton.disabled=true;try{const result=await publicCreatePost(registerForm,'/api/public/registrations',{name:v.name,email:v.email,consent:v.consent==='true',website:v.itclub_form_check??'',data:{event_id:v.event_id,class:v.class_name,section:v.section,stream:v.stream}});if(!showReferenceSuccess(successPanel,'Your event registration was received.',result.id))throw new Error('Registration was received, but its reference could not be displayed. Contact the IT Club team.');publicCreateKeys.delete(registerForm);registerForm.reset();modal.classList.remove('open');modal.setAttribute('aria-hidden','true');}catch(err){showSubmissionError(errorPanel,err);}finally{if(submitButton)submitButton.disabled=false;}});
+const joinForm=document.getElementById('joinPageForm');if(joinForm)joinForm.addEventListener('submit',async e=>{e.preventDefault();const v=formValues(joinForm),errorPanel=document.getElementById('joinFormError'),successPanel=document.getElementById('membershipSuccess'),submitButton=joinForm.querySelector('button[type="submit"]');if(errorPanel)errorPanel.hidden=true;if(submitButton)submitButton.disabled=true;try{const result=await publicCreatePost(joinForm,'/api/public/memberships',{name:v.name,email:v.email,consent:v.consent==='true',website:v.itclub_form_check??'',data:{phone:v.phone,class:v.class_name,section:v.section,stream:v.stream,interest:v.interest,portfolio:v.portfolio,motivation:v.motivation}});if(!showReferenceSuccess(successPanel,'Your membership application was received.',result.id))throw new Error('Application was received, but its reference could not be displayed. Contact the IT Club team.');publicCreateKeys.delete(joinForm);joinForm.reset();}catch(err){showSubmissionError(errorPanel,err);}finally{if(submitButton)submitButton.disabled=false;}});
 const selectionForm=document.getElementById('selectionCheckForm'),selectionResultCard=document.getElementById('selectionResultCard');
 if(selectionForm&&selectionResultCard){
- const selectionName=selectionForm.elements.namedItem('name'),resultIcon=document.getElementById('selectionResultIcon'),resultLabel=document.getElementById('selectionResultLabel'),resultTitle=document.getElementById('selectionResultTitle'),resultMessage=document.getElementById('selectionResultMessage');
- const renderSelectionResult=(result,name='',kind=result?.result||'error')=>{
+ const selectionReference=selectionForm.elements.namedItem('reference'),resultIcon=document.getElementById('selectionResultIcon'),resultLabel=document.getElementById('selectionResultLabel'),resultTitle=document.getElementById('selectionResultTitle'),resultMessage=document.getElementById('selectionResultMessage');
+ const renderSelectionResult=(result,kind=result?.result||'error')=>{
   const views={
-   selected:{icon:'✓',label:'YOU’RE SELECTED',title:`Congratulations, ${name}!`,message:result?.message||'You are selected for the IT Club. Congratulations!'},
-   not_selected:{icon:'☹',label:'SELECTION UPDATE',title:`We’re sorry, ${name}.`,message:`${result?.message||'You were not selected for the IT Club at this time.'} Thank you for applying, and please keep learning and building with us.`},
+   selected:{icon:'✓',label:'YOU’RE SELECTED',title:'Your selection result',message:result?.message||'You are selected for the IT Club. Congratulations!'},
+   not_selected:{icon:'☹',label:'SELECTION UPDATE',title:'Your selection result',message:`${result?.message||'You were not selected for the IT Club at this time.'} Thank you for applying, and please keep learning and building with us.`},
    pending:{icon:'…',label:'CHECK BACK SOON',title:'Your result is not published yet',message:result?.message||'Please check back later for an update.'},
-   not_found:{icon:'?',label:'NO MATCH FOUND',title:'We couldn’t find a result',message:result?.message||'Check the spelling of your full name and try again.'},
-   ambiguous:{icon:'!',label:'NAME MATCHES MULTIPLE APPLICANTS',title:'We need to verify your application',message:result?.message||'Please contact the IT Club team to verify your result.'},
-   checking:{icon:'···',label:'SEARCHING OFFICIAL RECORDS',title:'Checking your result…',message:'Please wait while we look up your name.'},
+   not_found:{icon:'?',label:'NO MATCH FOUND',title:'We couldn’t find a result',message:result?.message||'Check your reference or contact the IT Club team.'},
+   checking:{icon:'···',label:'CHECKING OFFICIAL RECORDS',title:'Checking your result…',message:'Please wait while we check your reference.'},
    error:{icon:'!',label:'SEARCH UNAVAILABLE',title:'We couldn’t check your result',message:result?.message||'Please try again later.'},
   };
   const view=views[kind]||views.error;
   selectionResultCard.dataset.result=kind;resultIcon.textContent=view.icon;resultLabel.textContent=view.label;resultTitle.textContent=view.title;resultMessage.textContent=view.message;selectionResultCard.hidden=false;
  };
- selectionName.addEventListener('input',()=>{selectionResultCard.hidden=true;});
+ selectionReference.addEventListener('input',()=>{selectionResultCard.hidden=true;});
  selectionForm.addEventListener('submit',async e=>{
   e.preventDefault();
-  const name=selectionName.value.trim();
-  if(name.length<2){renderSelectionResult({message:'Enter the full name on your membership application.'},name,'error');selectionName.focus();return;}
+  const reference=selectionReference.value.trim();
+  if(!/^(?:[A-Fa-f0-9]{12}|[A-Fa-f0-9]{32})$/.test(reference)){renderSelectionResult({message:'Enter the reference ID from your application confirmation.'},'error');selectionReference.focus();return;}
   const button=selectionForm.querySelector('button[type="submit"]'),buttonLabel=button.textContent;
-  button.disabled=true;button.textContent='Searching…';renderSelectionResult(null,name,'checking');
+  button.disabled=true;button.textContent='Checking…';renderSelectionResult(null,'checking');
   try{
-   const result=await apiPost('/api/public/selection-check-by-name',{name});
-   renderSelectionResult(result,name);
+   const result=await apiPost('/api/public/selection-check',{reference});
+   renderSelectionResult(result);
   }catch(error){
-   const kind=error.message?.startsWith('More than one application matches')?'ambiguous':'error';
-   renderSelectionResult({message:error.message||'Your result could not be checked. Please try again later.'},name,kind);
+   renderSelectionResult({message:error.message||'Your result could not be checked. Please try again later.'},'error');
   }finally{button.disabled=false;button.textContent=buttonLabel;}
  });
 }
@@ -218,7 +298,7 @@ if(selectionForm&&selectionResultCard){
 function rebuild(){const cards=[...grid.querySelectorAll('.team-card')],groups=new Map();cards.forEach(c=>{const g=c.dataset.group||'Other';groups.set(g,(groups.get(g)||0)+1);});menu.replaceChildren();const opts=[['all',`All (${cards.length})`],...Array.from(groups,([g,n])=>[g.toLowerCase(),`${g} (${n})`])];opts.forEach(([value,text])=>{const b=document.createElement('button');b.type='button';b.className='role-option'+(filter===value?' active':'');b.textContent=text;b.addEventListener('click',()=>{filter=value;apply();rebuild();dropdown.classList.remove('open');btn?.setAttribute('aria-expanded','false');});menu.append(b);});const current=opts.find(o=>o[0]===filter);if(label)label.textContent=current?current[1]:opts[0][1];}
 function apply(){grid.querySelectorAll('.team-card').forEach(c=>c.classList.toggle('hidden',filter!=='all'&&(c.dataset.group||'').toLowerCase()!==filter));}
 btn?.addEventListener('click',e=>{e.stopPropagation();const open=dropdown.classList.toggle('open');btn.setAttribute('aria-expanded',String(open));});document.addEventListener('click',()=>dropdown.classList.remove('open'));document.addEventListener('itclub:team-content-updated',rebuild);rebuild();})();
-const contactForm=document.getElementById('contactPageForm');if(contactForm)contactForm.addEventListener('submit',async e=>{e.preventDefault();const v=formValues(contactForm),errorPanel=document.getElementById('contactFormError'),successPanel=document.getElementById('contactSuccess'),submitButton=contactForm.querySelector('button[type="submit"]');if(errorPanel)errorPanel.hidden=true;if(submitButton)submitButton.disabled=true;try{const result=await apiPost('/api/public/contacts',{name:v.name,email:v.email,website:v.itclub_form_check??'',data:{subject:v.subject,message:v.message}});if(!showReferenceSuccess(successPanel,'Your message was received.',result.id))throw new Error('Message was received, but its reference could not be displayed. Contact the IT Club team.');contactForm.reset();}catch(err){showSubmissionError(errorPanel,err);}finally{if(submitButton)submitButton.disabled=false;}});
+const contactForm=document.getElementById('contactPageForm');if(contactForm)contactForm.addEventListener('submit',async e=>{e.preventDefault();const v=formValues(contactForm),errorPanel=document.getElementById('contactFormError'),successPanel=document.getElementById('contactSuccess'),submitButton=contactForm.querySelector('button[type="submit"]');if(errorPanel)errorPanel.hidden=true;if(submitButton)submitButton.disabled=true;try{const result=await publicCreatePost(contactForm,'/api/public/contacts',{name:v.name,email:v.email,consent:v.consent==='true',website:v.itclub_form_check??'',data:{subject:v.subject,message:v.message}});if(!showReferenceSuccess(successPanel,'Your message was received.',result.id))throw new Error('Message was received, but its reference could not be displayed. Contact the IT Club team.');publicCreateKeys.delete(contactForm);contactForm.reset();}catch(err){showSubmissionError(errorPanel,err);}finally{if(submitButton)submitButton.disabled=false;}});
 
 // Make dashboard feature cards keyboard and pointer accessible.
 document.querySelectorAll('.clickable-card[data-href]').forEach(card=>{const go=()=>location.href=card.dataset.href;card.addEventListener('click',go);card.addEventListener('keydown',e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();go();}});});
@@ -232,7 +312,7 @@ memberModal?.addEventListener('click',e=>{if(e.target===memberModal){memberModal
 if (document.getElementById("codeEditor")) {
   window.ITCLUB_LEGACY_CODELAB_REPLACED = true;
   const legacyCodeLabScript = document.createElement("script");
-  legacyCodeLabScript.src = new URL("code-lab-legacy.js?v=typescript-v2", document.currentScript?.src || window.location.href).href;
+  legacyCodeLabScript.src = new URL("code-lab-legacy.js?v=code-lab-docker-v1", document.currentScript?.src || window.location.href).href;
   document.head.append(legacyCodeLabScript);
 }
 (function () {
@@ -657,7 +737,7 @@ function safeCmsImage(value){
  return'';
 }
 async function getPublishedCmsItems(path){
- const response=await fetch(API_BASE+path,{headers:{Accept:'application/json'},credentials:'omit',cache:'no-store'});
+ const response=await fetch(API_BASE+path,{headers:{Accept:'application/json'},credentials:'omit'});
  if(!response.ok)throw new Error('Published website content is unavailable.');
  const items=await response.json();if(!Array.isArray(items))throw new Error('Unexpected published content response.');return items;
 }
@@ -677,13 +757,13 @@ function renderPublishedTeam(items){
 async function loadPublishedTeamRecords(){try{renderPublishedTeam(await getPublishedCmsItems('/api/public/team?limit=50'));}catch{}}
 async function loadPublishedHomeContent(){
  if(!document.querySelector('[data-home-content-title],[data-home-content-summary]'))return;
- try{const response=await fetch(API_BASE+'/api/public/content/home',{headers:{Accept:'application/json'},credentials:'omit',cache:'no-store'});if(!response.ok)return;const content=await response.json();
+ try{const response=await fetch(API_BASE+'/api/public/content/home',{headers:{Accept:'application/json'},credentials:'omit'});if(!response.ok)return;const content=await response.json();
   const isPlaceholderCopy=content.title?.trim()==='Welcome'&&content.summary?.trim()==='Public announcement';
   if(!isPlaceholderCopy&&typeof content.title==='string'&&content.title.trim())document.querySelector('[data-home-content-title]')?.replaceChildren(document.createTextNode(content.title));
   if(!isPlaceholderCopy&&typeof content.summary==='string'&&content.summary.trim())document.querySelector('[data-home-content-summary]')?.replaceChildren(document.createTextNode(content.summary));
   for(const key of ['description','announcement','message']){const element=document.querySelector(`[data-home-content-${key}]`),value=content[key];if(element){element.hidden=typeof value!=='string'||!value.trim();if(!element.hidden)element.textContent=value;}}
-  const image=document.querySelector('[data-home-content-image]'),imageUrl=safeCmsImage(content.image);if(image){image.hidden=!imageUrl;if(imageUrl)image.src=imageUrl;else image.removeAttribute('src');}document.dispatchEvent(new CustomEvent('itclub:published-content-loaded'));
- }catch{}
+  const image=document.querySelector('[data-home-content-image]'),imageUrl=safeCmsImage(content.image);if(image){image.hidden=!imageUrl;if(imageUrl)image.src=imageUrl;else image.removeAttribute('src');}
+ }catch{}finally{document.dispatchEvent(new CustomEvent('itclub:published-content-loaded'));}
 }
 if(document.getElementById('fullTeamGrid'))void loadPublishedTeamRecords();
 void loadPublishedHomeContent();

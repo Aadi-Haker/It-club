@@ -8,7 +8,9 @@
 **/*.py[cod]
 **/.env
 **/.env.*
+*.db
 **/*.db
+*.bak
 **/*.sqlite3
 **/media
 backend/tests

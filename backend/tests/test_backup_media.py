@@ -105,6 +105,10 @@ def test_backup_encrypts_verified_archive_and_reports_ciphertext_digest(tmp_path
     monkeypatch.setenv('DATABASE_URL', 'postgresql://backup-secret')
     monkeypatch.setenv('PGPASSWORD', 'database-password')
     monkeypatch.setenv('APP_SECRET', 'application-secret')
+    monkeypatch.setenv('ADMIN_PASSWORD', 'admin-secret')
+    monkeypatch.setenv('ADMIN_TOTP_SECRET', 'totp-secret')
+    monkeypatch.setenv('CELERY_BROKER_URL', 'rediss://worker-secret')
+    monkeypatch.setenv('OTEL_EXPORTER_OTLP_HEADERS', 'authorization=token')
     monkeypatch.setenv('BACKUP_AGE_RECIPIENT', AGE_RECIPIENT)
 
     def runner(args, **kwargs):
@@ -129,6 +133,7 @@ def test_backup_encrypts_verified_archive_and_reports_ciphertext_digest(tmp_path
     assert 'PGPASSWORD' not in calls[0][1]['env']
     assert 'APP_SECRET' not in calls[0][1]['env']
     assert 'BACKUP_AGE_RECIPIENT' not in calls[0][1]['env']
+    assert not {'ADMIN_PASSWORD','ADMIN_TOTP_SECRET','CELERY_BROKER_URL','OTEL_EXPORTER_OTLP_HEADERS'}&calls[0][1]['env'].keys()
     assert not list(archive_path.parent.glob('*.partial'))
     assert not list(archive_path.parent.glob('.itclub-media-*.partial'))
 

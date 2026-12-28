@@ -25,13 +25,14 @@ def validate_image_reference(value):
     return value
 
 
-def _read_schedule_setting(env_file):
-    if not env_file or not env_file.is_file(): return None
+def _read_schedule_settings(env_file):
+    if not env_file or not env_file.is_file(): return {}
+    settings={}
     for line in env_file.read_text(encoding='utf-8').splitlines():
         key,separator,value=line.partition('=')
-        if separator and key.strip()=='BACKUP_SCHEDULE_ENABLED':
-            return value.strip().strip('"\'').lower()=='true'
-    return None
+        if separator and key.strip() in {'BACKUP_SCHEDULE_ENABLED','RETENTION_SCHEDULE_ENABLED'}:
+            settings[key.strip()]=value.strip().strip('"\'').lower()
+    return settings
 
 
 def _compose_command(compose_file,env_file,arguments):
@@ -68,8 +69,11 @@ def deploy_compose(candidate_image,previous_image,*,compose_file=COMPOSE_FILE,en
     environment['API_IMAGE']=candidate_image
     current_services=_execute(runner,compose_file,env_file,environment,['ps','--services','--status','running'],timeout,'inspect')
     services=['api','worker']
-    schedule_setting=environment.get('BACKUP_SCHEDULE_ENABLED')
-    schedule_enabled=schedule_setting.strip().lower()=='true' if schedule_setting is not None else _read_schedule_setting(env_file)
+    file_schedule_settings=_read_schedule_settings(env_file)
+    schedule_enabled=any(
+        environment.get(key,file_schedule_settings.get(key,'false')).strip().lower()=='true'
+        for key in ('BACKUP_SCHEDULE_ENABLED','RETENTION_SCHEDULE_ENABLED')
+    )
     if 'scheduler' in current_services.splitlines() or schedule_enabled: services.append('scheduler')
 
     _execute(runner,compose_file,env_file,environment,['pull',*services],timeout,'pull-candidate')

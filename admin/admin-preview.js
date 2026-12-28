@@ -70,15 +70,15 @@
     previewFrame.style.transform = `scale(${scale})`;
   }
 
-  function frameTarget(page) {
+  function frameTarget(page, refresh = false) {
     if (!previewFrame || !principal) return;
     const safePage = Object.values(pagesByResource).includes(page) ? page : "index.html";
     const src = `/admin/preview/${safePage}?admin-preview=1`;
-    if (currentPreviewPage !== src) {
+    if (refresh || currentPreviewPage !== src) {
       currentPreviewPage = src;
       previewReady = false;
       previewFrame.title = `${safePage.replace(".html", "")} public page preview`;
-      previewFrame.src = src;
+      previewFrame.src = refresh ? `${src}&preview-refresh=${Date.now()}` : src;
       setPreviewStatus("Loading the authenticated public-page preview…");
     }
   }
@@ -370,13 +370,17 @@
     if (newButton && newButton.textContent !== newButtonText) newButton.textContent = newButtonText;
 
     content.querySelectorAll("tbody tr").forEach((row) => {
-      const deleteButton = row.querySelector("button[data-delete]");
-      const actions = deleteButton?.parentElement;
-      if (!deleteButton || !actions || actions.querySelector("[data-admin-edit-record]")) return;
+      const actions = row.querySelector(".actions");
+      if (!actions || actions.querySelector("[data-admin-edit-record]")) return;
+      const deleteButton = actions.querySelector("button[data-delete]");
+      const existingEdit = actions.querySelector("button[data-edit-record]");
+      const recordId = deleteButton?.dataset.delete || existingEdit?.dataset.editRecord;
+      if (!recordId) return;
       if (resource === "content" && row.dataset.previewSlug !== "home") return;
-      const editButton = makeButton("Edit", "secondary", { "data-admin-edit-record": deleteButton.dataset.delete, "data-resource": resource });
-      editButton.addEventListener("click", () => void openExistingRecord(resource, deleteButton.dataset.delete, row));
-      actions.prepend(editButton);
+      const editButton = makeButton("Edit", "secondary", { "data-admin-edit-record": recordId, "data-resource": resource });
+      editButton.addEventListener("click", () => void openExistingRecord(resource, recordId, row));
+      if (existingEdit) existingEdit.replaceWith(editButton);
+      else actions.prepend(editButton);
     });
   }
 
@@ -725,6 +729,7 @@
   async function publishChanges() {
     if (!principal || !drafts.size || publishButton.disabled) return;
     clearTimeout(editorDebounce);
+    const publishedPreviewMessages = [];
     updateSelectedDraftFromForm();
     publishButton.disabled = true;
     discardButton.disabled = true;
@@ -732,11 +737,13 @@
     for (const [key, draft] of [...drafts]) {
       try {
         if (draft.kind === "site-settings") {
-          await window.req("/api/super-admin/site-settings", { method: "PUT", headers: { "X-CSRF-Token": csrf() }, body: JSON.stringify(draft.settings) });
-          originalSettings = { ...draft.settings };
+          const savedSettings = await window.req("/api/super-admin/site-settings", { method: "PUT", headers: { "X-CSRF-Token": csrf() }, body: JSON.stringify(draft.settings) });
+          originalSettings = { ...savedSettings };
+          publishedPreviewMessages.push({ kind: "site-settings", settings: originalSettings, changedKeys: [], focusSection: "footer" });
         } else if (draft.kind === "site-content") {
           const result = await window.req("/api/super-admin/site-content", { method: "PUT", headers: { "X-CSRF-Token": csrf() }, body: JSON.stringify({ content: draft.content }) });
           originalSiteContent = structuredClone(result.content);
+          publishedPreviewMessages.push({ kind: "site-content", content: originalSiteContent });
         } else {
           const data = { ...draft.data };
           if (draft.imageFile) {
@@ -744,13 +751,16 @@
             data.image = draft.imagePublicPath;
           }
           if (typeof data.image === "string" && data.image.startsWith("blob:")) delete data.image;
+          let savedRecord = null;
           if (draft.deleted) {
             await window.req(`/api/admin/records/${draft.internalId}`, { method: "DELETE", headers: { "X-CSRF-Token": csrf() } });
           } else if (draft.isNew) {
-            await window.req(`/api/admin/records/${draft.kind}`, { method: "POST", headers: { "X-CSRF-Token": csrf() }, body: JSON.stringify({ title: draft.name, data, status: draft.status }) });
+            savedRecord = await window.req(`/api/admin/records/${draft.kind}`, { method: "POST", headers: { "X-CSRF-Token": csrf() }, body: JSON.stringify({ title: draft.name, data, status: draft.status }) });
           } else {
-            await window.req(`/api/admin/records/${draft.internalId}`, { method: "PATCH", headers: { "X-CSRF-Token": csrf() }, body: JSON.stringify({ name: draft.name, data, status: draft.status }) });
+            savedRecord = await window.req(`/api/admin/records/${draft.internalId}`, { method: "PATCH", headers: { "X-CSRF-Token": csrf() }, body: JSON.stringify({ name: draft.name, data, status: draft.status }) });
           }
+          const id = typeof savedRecord?.reference === "string" ? savedRecord.reference : draft.reference;
+          if (id) publishedPreviewMessages.push({ kind: draft.kind, record: { id, name: savedRecord?.name || draft.name, data: savedRecord?.data || data, status: savedRecord?.status || draft.status, deleted: draft.deleted } });
         }
         drafts.delete(key);
         if (selectedDraftKey === key) selectedDraftKey = null;
@@ -766,9 +776,8 @@
     if (editorPanel) editorPanel.hidden = true;
     editorForm = null;
     refreshDraftActions();
-    postToPreview({ action: "reset", kind: "site-settings", settings: originalSettings || {} });
-    if (originalSiteContent) postToPreview({ action: "reset", kind: "site-content", content: originalSiteContent });
     if (typeof window.load === "function" && current) await window.load(current);
+    publishedPreviewMessages.forEach((message) => postToPreview(message));
     setPreviewStatus("Published. The public page now uses the saved content.");
   }
 
@@ -788,9 +797,11 @@
     const status = form?.querySelector("#siteSettingsStatus");
     if (status) status.textContent = "Draft changes discarded.";
     if (typeof window.load === "function" && current) await window.load(current);
-    frameTarget(pagesByResource[current] || "index.html");
-    if (previewFrame?.contentWindow && previewReady) postToPreview({ action: "reset", kind: "site-settings", settings: originalSettings || {} });
-    if (previewFrame?.contentWindow && previewReady && originalSiteContent) postToPreview({ action: "reset", kind: "site-content", content: originalSiteContent });
+    if (previewFrame?.contentWindow && previewReady) {
+      postToPreview({ action: "reset", kind: "site-settings", settings: originalSettings || {} });
+    } else {
+      frameTarget(pagesByResource[current] || "index.html", true);
+    }
     refreshDraftActions();
   }
 
@@ -856,8 +867,8 @@
       wrapLoad();
       window.addEventListener("message", onFrameMessage);
       window.addEventListener("beforeunload", onBeforeUnload);
+      createWorkspace();
       if (editableResources.has(current) || current === "site-settings" || current === "settings") {
-        createWorkspace();
         setTargetForResource(current === "settings" ? "site-settings" : current);
         window.setTimeout(() => enhanceContent(current === "settings" ? "site-settings" : current), 0);
       }

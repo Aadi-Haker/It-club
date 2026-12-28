@@ -678,6 +678,10 @@
 
   function frame(now) {
     if (!session) return;
+    if (document.hidden) {
+      session.animation = 0;
+      return;
+    }
     if (now >= session.nextMatrix) {
       drawMatrix();
       session.nextMatrix = now + 80;
@@ -704,6 +708,16 @@
     }
     tickScreen(now);
     session.animation = window.requestAnimationFrame(frame);
+  }
+
+  function onVisibilityChange() {
+    if (!session) return;
+    if (document.hidden) {
+      if (session.animation) window.cancelAnimationFrame(session.animation);
+      session.animation = 0;
+    } else if (!session.animation) {
+      session.animation = window.requestAnimationFrame(frame);
+    }
   }
 
   function restart() {
@@ -779,6 +793,7 @@
     screenHost.replaceChildren();
     screenHost.hidden = true;
     document.addEventListener("keydown", onKeydown);
+    document.addEventListener("visibilitychange", onVisibilityChange);
     session.sound.play("boot", true);
     session.bootTimer = window.setTimeout(() => speak("Welcome back... hacker.", true), 500);
     session.animation = window.requestAnimationFrame(frame);
@@ -796,6 +811,7 @@
     const ending = session;
     session = null;
     document.removeEventListener("keydown", onKeydown);
+    document.removeEventListener("visibilitychange", onVisibilityChange);
     if (ending.animation) window.cancelAnimationFrame(ending.animation);
     if (ending.bootTimer) window.clearTimeout(ending.bootTimer);
     if (ending.popupTimer) window.clearTimeout(ending.popupTimer);

@@ -1,6 +1,6 @@
 # Local Docker Code Lab
 
-The Python, JavaScript, SQL, and HTML tools run locally in the browser. The other 14 languages are executed by the local API in a disposable Docker container; source code is sent over a same-origin WebSocket and is never executed directly by Python or a host shell. Containers have no network, run as UID/GID `65534:65534`, are read-only except for a temporary filesystem, and have CPU, memory, process, time, stdin, and output limits. They are forcibly removed after each run.
+The Python, JavaScript, SQL, and HTML tools run locally in the browser. The other 14 languages are executed by the local API in a disposable Docker container; source code is sent over a same-origin WebSocket and is never executed directly by Python or a host shell. Containers have no network, run as UID/GID `65534:65534`, have a read-only root filesystem, a 128 MB `/tmp` tmpfs mounted `noexec`, and a separate 64 MB executable `/tmp/run` tmpfs for compiled outputs. CPU, memory, process, time, stdin, and output limits remain in force, and containers are forcibly removed after each run.
 
 The service does not pull images. It reports each language as unavailable until its exact version-tagged image is present and a real Hello World plus typed largest-of-three smoke test passes. Docker's version-specific tags are used instead of `latest`.
 
@@ -9,7 +9,9 @@ The service does not pull images. It reports each language as unavailable until 
 1. If Docker CLI is missing, install Docker Desktop from [Docker Desktop for Windows](https://docs.docker.com/desktop/setup/install/windows-install/) and enable the WSL 2 backend during setup.
 2. Launch Docker Desktop from the Windows Start menu and wait until it reports **Engine running**. Use Linux containers.
 3. Open PowerShell in the project directory and run `docker info`. It must show Server information, not a daemon connection error.
-4. Download the pinned language images (this can use several gigabytes of disk space):
+4. Before downloading, leave at least 20 GB free in Docker storage for pinned images, expanded layers, and temporary container files. Image transfer is several gigabytes; exact download and stored sizes vary by platform and Docker layer cache. Check `docker system df` first, and do not prune shared Docker data to make room.
+
+5. Download the pinned language images:
 
 ```powershell
 docker pull eclipse-temurin:21.0.6_7-jdk-alpine
@@ -17,7 +19,7 @@ docker pull gcc:14.3.0-trixie
 docker pull mcr.microsoft.com/dotnet/sdk:9.0.200-alpine3.21
 docker pull php:8.4.4-cli-alpine3.21
 docker pull swift:6.0.3
-docker pull ghcr.io/poeschl/docker-kotlin:2.0.20
+docker pull gmazzo/kotlin:2.0.20-eclipse-temurin-21
 docker pull denoland/deno:2.2.3
 docker pull golang:1.24.0-alpine3.21
 docker pull rust:1.85.0-alpine3.21

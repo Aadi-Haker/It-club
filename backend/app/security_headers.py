@@ -49,7 +49,7 @@ def websocket_sources_for_origin(origin, local_development=False):
     return tuple(sources)
 
 
-def legacy_content_security_policy(content, sandbox_runner=False, websocket_sources=(), monaco_editor=False, admin_preview=False, site_origin=None, image_previews=False):
+def legacy_content_security_policy(content, sandbox_runner=False, websocket_sources=(), monaco_editor=False, admin_preview=False, site_origin=None, image_previews=False, report_uri=None):
     script_sources = ["'self'", "'wasm-unsafe-eval'"]
     style_sources = ["'self'", "https://fonts.googleapis.com"]
     if sandbox_runner:
@@ -77,7 +77,6 @@ def legacy_content_security_policy(content, sandbox_runner=False, websocket_sour
             parsed_origin.port
             base_origin = f"{parsed_origin.scheme}://{authority}"
             connect_sources = [
-                f"{base_origin}/code-lab-worker.js",
                 f"{base_origin}/assets/vendor/pyodide/",
                 f"{base_origin}/assets/vendor/sqljs/",
                 f"{base_origin}/api/public/site-settings",
@@ -109,6 +108,8 @@ def legacy_content_security_policy(content, sandbox_runner=False, websocket_sour
         directives += ("style-src-attr 'unsafe-inline'", f"style-src-elem {' '.join(style_sources)} 'unsafe-inline'")
     elif not sandbox_runner:
         directives += (f"style-src-elem {' '.join(style_sources)}",)
+    if report_uri:
+        directives += (f'report-uri {report_uri}',)
     return "; ".join(directives)
 
 
@@ -124,6 +125,9 @@ def code_lab_worker_content_security_policy(origin):
         runtime_sources = (
             f"{parsed.scheme}://{authority}/assets/vendor/pyodide/",
             f"{parsed.scheme}://{authority}/assets/vendor/sqljs/",
+            f"{parsed.scheme}://{authority}/assets/vendor/php-cli-wasm/0.2.0/",
+            f"{parsed.scheme}://{authority}/assets/vendor/webr/0.6.1/",
+            f"{parsed.scheme}://{authority}/assets/vendor/ruby/3.4-wasm-wasi/2.11.1/",
         )
     except (TypeError, ValueError):
         runtime_sources = ()

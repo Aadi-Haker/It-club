@@ -6,29 +6,40 @@ from threading import BoundedSemaphore, Lock
 from typing import Optional, Literal
 from dataclasses import dataclass
 from uuid import uuid4
+from contextvars import ContextVar
 from urllib.parse import urlsplit, quote
 from xml.sax.saxutils import escape as xml_escape
 from .settings import database_url_from_env
+from scripts.backup_utils import is_post_quantum_age_recipient
 
-from fastapi import FastAPI, Depends, HTTPException, Query, Request, Response, UploadFile, File, Body
+from fastapi import FastAPI, BackgroundTasks, Depends, HTTPException, Query, Request, Response, UploadFile, File, Body
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, StreamingResponse
+from starlette.background import BackgroundTask
+from starlette.concurrency import run_in_threadpool
+from starlette.middleware.gzip import GZipMiddleware
 from argon2 import PasswordHasher
 from argon2.exceptions import VerificationError
 from itsdangerous import URLSafeTimedSerializer, BadSignature, SignatureExpired
-from pydantic import BaseModel, EmailStr, Field
+from pydantic import BaseModel, ConfigDict, EmailStr, Field, StrictBool
 from redis import Redis
 from redis.exceptions import RedisError
-from sqlalchemy import create_engine, select, func, delete, or_
+from sqlalchemy import create_engine, select, func, delete, or_, event, update
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import sessionmaker, Session
-from .models import AdminSession, Audit, BackupRun, Base, ContentVersion, GalleryAlbum, GalleryPhoto, MemberDraft, MembershipEmailGuard, RbacAccount, RecycleBinItem, Record, RegistrationEmailGuard, SiteSettings
+from sqlalchemy.orm.attributes import set_committed_value
+from .models import AdminSession, Audit, AuditChainHead, BackupRun, Base, ContentVersion, GalleryAlbum, GalleryPhoto, MemberDraft, MembershipEmailGuard, PasswordResetToken, RbacAccount, RecycleBinItem, Record, RegistrationEmailGuard, SiteSettings
+from .audit_chain import AUDIT_CHAIN_GENESIS, audit_entry_hash, audit_timestamp_text, canonical_audit_entry, redact_audit_detail
 from .gallery_images import GalleryImageError, MAX_GALLERY_UPLOAD_BYTES, process_gallery_image
 from .ghost_terminal_session import create_ghost_terminal_router
 from .code_lab_execution import router as code_lab_execution_router
+from .idempotency import begin_idempotency, mark_idempotency_result, replay_idempotency_result
+from .kms import KmsUnavailable, OpenBaoTransit
+from .password_reset_mail import send_password_reset_email
 from .security_headers import api_content_security_policy, code_lab_worker_content_security_policy, legacy_content_security_policy, websocket_sources_for_origin
 from .telemetry import init_telemetry, instrument_database, instrument_fastapi, log_event, record_cache_lookup, record_http_request, reset_request_id, set_request_id
+from .upload_scanner import ClamAVScanner, MalwareDetected, ScannerUnavailable
 
 APP_ENV=os.getenv('APP_ENV','development').strip().lower()
 if APP_ENV not in {'development','test','production'}: raise RuntimeError('APP_ENV must be development, test, or production.')
@@ -39,12 +50,28 @@ ADMIN_PASSWORD=os.getenv('ADMIN_PASSWORD','')
 ADMIN_TOTP_SECRET=os.getenv('ADMIN_TOTP_SECRET','').strip().upper()
 REDIS_URL=os.getenv('REDIS_URL','').strip()
 FORWARDED_ALLOW_IPS=os.getenv('FORWARDED_ALLOW_IPS','').strip()
+def env_bool(name,default=False):
+    raw=os.getenv(name,'true' if default else 'false').strip().lower()
+    if raw not in {'true','false'}: raise RuntimeError(f'{name} must be true or false.')
+    return raw=='true'
 def bounded_env_int(name,default,minimum,maximum):
     raw=os.getenv(name,str(default)).strip()
     try: value=int(raw)
     except ValueError: raise RuntimeError(f'{name} must be an integer between {minimum} and {maximum}.')
     if not minimum<=value<=maximum: raise RuntimeError(f'{name} must be an integer between {minimum} and {maximum}.')
     return value
+PII_FIELD_ENCRYPTION_ENABLED=env_bool('PII_FIELD_ENCRYPTION_ENABLED')
+PII_FIELD_ENCRYPTION_REQUIRE_CIPHERTEXT=env_bool('PII_FIELD_ENCRYPTION_REQUIRE_CIPHERTEXT')
+PII_FIELD_ENCRYPTION_ERASE_PLAINTEXT=env_bool('PII_FIELD_ENCRYPTION_ERASE_PLAINTEXT')
+KMS_TRANSIT_URL=os.getenv('KMS_TRANSIT_URL','').strip()
+KMS_TOKEN=os.getenv('KMS_TOKEN','').strip()
+KMS_CA_FILE=os.getenv('KMS_CA_FILE','').strip()
+KMS_PII_KEY=os.getenv('KMS_PII_KEY','itclub-pii').strip()
+KMS_LOOKUP_KEY=os.getenv('KMS_LOOKUP_KEY','itclub-email-index').strip()
+KMS_TOKEN_RENEWAL_ENABLED=env_bool('KMS_TOKEN_RENEWAL_ENABLED')
+KMS_TOKEN_RENEWAL_INTERVAL_SECONDS=bounded_env_int('KMS_TOKEN_RENEWAL_INTERVAL_SECONDS',21600,60,86400)
+ADMIN_GATE_ENABLED=env_bool('ADMIN_GATE_ENABLED')
+ADMIN_GATE_TOKEN=os.getenv('ADMIN_GATE_TOKEN','').strip()
 DATABASE_POOL_SIZE=bounded_env_int('DATABASE_POOL_SIZE',5,1,100)
 DATABASE_MAX_OVERFLOW=bounded_env_int('DATABASE_MAX_OVERFLOW',2,0,100)
 DATABASE_POOL_TIMEOUT_SECONDS=bounded_env_int('DATABASE_POOL_TIMEOUT_SECONDS',5,1,120)
@@ -52,6 +79,32 @@ DATABASE_CONNECT_TIMEOUT_SECONDS=bounded_env_int('DATABASE_CONNECT_TIMEOUT_SECON
 DATABASE_STATEMENT_TIMEOUT_MS=bounded_env_int('DATABASE_STATEMENT_TIMEOUT_MS',15000,100,300000)
 DATABASE_IDLE_TRANSACTION_TIMEOUT_MS=bounded_env_int('DATABASE_IDLE_TRANSACTION_TIMEOUT_MS',30000,1000,300000)
 API_REQUEST_TIMEOUT_SECONDS=bounded_env_int('API_REQUEST_TIMEOUT_SECONDS',30,1,120)
+HSTS_MAX_AGE_SECONDS=bounded_env_int('HSTS_MAX_AGE_SECONDS',300,300,31536000)
+CSP_MODE=os.getenv('CSP_MODE','report-only' if APP_ENV=='production' else 'enforce').strip().lower()
+if CSP_MODE not in {'report-only','enforce'}: raise RuntimeError('CSP_MODE must be report-only or enforce.')
+SESSION_ROTATION_ENABLED=env_bool('SESSION_ROTATION_ENABLED',APP_ENV=='production')
+SESSION_ROTATION_GRACE_SECONDS=bounded_env_int('SESSION_ROTATION_GRACE_SECONDS',10,1,60)
+PASSWORD_RESET_ENABLED=env_bool('PASSWORD_RESET_ENABLED')
+PASSWORD_RESET_TOKEN_TTL_SECONDS=bounded_env_int('PASSWORD_RESET_TOKEN_TTL_SECONDS',1800,300,3600)
+PASSWORD_RESET_EMAIL_LIMIT=bounded_env_int('PASSWORD_RESET_EMAIL_LIMIT',5,1,20)
+SMTP_HOST=os.getenv('SMTP_HOST','').strip()
+SMTP_PORT=bounded_env_int('SMTP_PORT',587,1,65535)
+SMTP_USERNAME=os.getenv('SMTP_USERNAME','').strip()
+SMTP_PASSWORD=os.getenv('SMTP_PASSWORD','')
+SMTP_FROM=os.getenv('SMTP_FROM','').strip()
+SMTP_TIMEOUT_SECONDS=bounded_env_int('SMTP_TIMEOUT_SECONDS',10,1,60)
+if PASSWORD_RESET_ENABLED and APP_ENV=='production' and (not SMTP_HOST or not SMTP_FROM or bool(SMTP_USERNAME)!=bool(SMTP_PASSWORD)):
+    raise RuntimeError('Password reset requires an approved TLS SMTP relay and complete optional credentials.')
+UPLOAD_SCANNING_ENABLED=env_bool('UPLOAD_SCANNING_ENABLED',APP_ENV=='production')
+CLAMAV_HOST=os.getenv('CLAMAV_HOST','clamav').strip()
+CLAMAV_PORT=bounded_env_int('CLAMAV_PORT',3310,1,65535)
+CLAMAV_TIMEOUT_SECONDS=bounded_env_int('CLAMAV_TIMEOUT_SECONDS',15,1,120)
+CLAMAV_SCANNER=ClamAVScanner(CLAMAV_HOST,CLAMAV_PORT,CLAMAV_TIMEOUT_SECONDS)
+PAGE_VIEW_RETENTION_DAYS=bounded_env_int('PAGE_VIEW_RETENTION_DAYS',90,1,3650)
+PERSONAL_DATA_RETENTION_DAYS=bounded_env_int('PERSONAL_DATA_RETENTION_DAYS',0,0,3650)
+retention_schedule_setting=os.getenv('RETENTION_SCHEDULE_ENABLED','false').strip().lower()
+if retention_schedule_setting not in {'true','false'}: raise RuntimeError('RETENTION_SCHEDULE_ENABLED must be true or false.')
+RETENTION_SCHEDULE_ENABLED=retention_schedule_setting=='true'
 def public_cache_ttl(name,default):
     try: value=int(os.getenv(name,str(default)))
     except ValueError: raise RuntimeError(f'{name} must be an integer between 1 and 3600.')
@@ -61,7 +114,8 @@ PUBLIC_EVENTS_CACHE_TTL_SECONDS=public_cache_ttl('PUBLIC_EVENTS_CACHE_TTL_SECOND
 PUBLIC_CONTENT_CACHE_TTL_SECONDS=public_cache_ttl('PUBLIC_CONTENT_CACHE_TTL_SECONDS',60)
 PUBLIC_SITE_SETTINGS_CACHE_TTL_SECONDS=public_cache_ttl('PUBLIC_SITE_SETTINGS_CACHE_TTL_SECONDS',60)
 SITE_ROOT=Path(os.getenv('SITE_ROOT',Path(__file__).resolve().parents[2])).resolve()
-PUBLIC_SITE_FILES={'404.html','500.html','admin-preview-bridge.js','code-lab-legacy.js','code-runner.html','code-runner.js','community.html','events.html','footer.css','footer.js','gallery.css','gallery.html','gallery.js','index.html','join.html','programs.html','results.html','script.js','site-content.js','sitemap.xml','styles.css','team.html'}
+PRIVACY_NOTICE_VERSION=os.getenv('PRIVACY_NOTICE_VERSION','draft-2026-12-27').strip()
+PUBLIC_SITE_FILES={'404.html','500.html','admin-preview-bridge.js','code-lab-legacy.js','code-runner.html','code-runner.js','community.html','events.html','footer.css','footer.js','gallery.css','gallery.html','gallery.js','index.html','join.html','password-reset.html','password-reset.js','privacy.html','programs.html','results.html','script.js','site-content.js','sitemap.xml','styles.css','team.html'}
 PUBLIC_SITE_FILES.add('code-lab-worker.js')
 PUBLIC_SITE_FILES.add('ghost-terminal.js')
 PUBLIC_SITE_DIRECTORIES={'admin','assets'}
@@ -70,15 +124,60 @@ PINNED_SINGLE_ASSET_FILES={
     'assets/vendor/xterm/xterm.mjs':('assets/vendor/xterm/xterm.mjs','frontend/node_modules/@xterm/xterm/lib/xterm.mjs'),
     'assets/vendor/xterm/xterm.css':('assets/vendor/xterm/xterm.css','frontend/node_modules/@xterm/xterm/css/xterm.css'),
     'assets/vendor/typescript/5.9.3/typescript.js':('assets/vendor/typescript/5.9.3/typescript.js','frontend/node_modules/typescript/lib/typescript.js'),
+    'assets/vendor/licenses/typescript-5.9.3.txt':('assets/vendor/licenses/typescript-5.9.3.txt','frontend/node_modules/typescript/LICENSE.txt'),
+    'assets/vendor/licenses/php-cli-wasm-0.2.0-apache.txt':('assets/vendor/licenses/php-cli-wasm-0.2.0-apache.txt','frontend/node_modules/php-cli-wasm/LICENSE'),
+    'assets/vendor/licenses/php-cli-wasm-0.2.0-gpl.txt':('assets/vendor/licenses/php-cli-wasm-0.2.0-gpl.txt','frontend/node_modules/php-cli-wasm/LICENSE-GPL'),
+    'assets/vendor/licenses/php-cli-wasm-0.2.0-notice.txt':('assets/vendor/licenses/php-cli-wasm-0.2.0-notice.txt','frontend/node_modules/php-cli-wasm/NOTICE'),
+    'assets/vendor/licenses/webr-0.6.1.txt':('assets/vendor/licenses/webr-0.6.1.txt','frontend/node_modules/webr/LICENSE.md'),
+    'assets/vendor/licenses/ruby-3.4-wasm-wasi.txt':('assets/vendor/licenses/ruby-3.4-wasm-wasi.txt','frontend/node_modules/@ruby/3.4-wasm-wasi/dist/LICENSE'),
 }
 MONACO_ASSET_PREFIX='assets/vendor/monaco/vs/'
 PYODIDE_ASSET_PREFIX='assets/vendor/pyodide/'
 SQLJS_ASSET_PREFIX='assets/vendor/sqljs/'
+WEBR_ASSET_PREFIX='assets/vendor/webr/0.6.1/'
+RUBY_ASSET_PREFIX='assets/vendor/ruby/3.4-wasm-wasi/2.11.1/'
+RUBY_WASI_ASSET_PREFIX='assets/vendor/ruby/wasm-wasi/2.11.1/'
+WASI_SHIM_ASSET_PREFIX='assets/vendor/browser-wasi-shim/0.4.2/'
+PHP_CLI_WASM_ASSET_PREFIX='assets/vendor/php-cli-wasm/0.2.0/'
 STATIC_ASSET_SUFFIXES={'.avif','.cjs','.css','.csv','.eot','.gif','.ico','.jpeg','.jpg','.js','.json','.mjs','.mp3','.mp4','.otf','.pdf','.png','.svg','.ttf','.txt','.wasm','.webm','.webmanifest','.webp','.woff','.woff2','.xml'}
+
+class PublicAssetCompressionMiddleware:
+    def __init__(self,app,minimum_size=500):
+        self.app=app
+        self.gzip_app=GZipMiddleware(app,minimum_size=minimum_size)
+
+    async def __call__(self,scope,receive,send):
+        path=scope.get('path','')
+        excluded=path in {'/api','/admin'} or path.startswith(('/api/','/admin/'))
+        is_public_asset=path=='/' or (not excluded and (path.lower().endswith('.html') or PurePosixPath(path).suffix.lower() in STATIC_ASSET_SUFFIXES))
+        if scope.get('type')=='http' and scope.get('method') in {'GET','HEAD'} and is_public_asset:
+            async def add_vary_header(message):
+                if message['type']=='http.response.start':
+                    message=dict(message)
+                    headers=list(message.get('headers',[]))
+                    vary_index=next((index for index,(name,value) in enumerate(headers) if name.lower()==b'vary'),None)
+                    if vary_index is None:
+                        headers.append((b'vary',b'Accept-Encoding'))
+                    elif b'accept-encoding' not in {part.strip().lower() for part in headers[vary_index][1].split(b',')}:
+                        name,value=headers[vary_index]
+                        headers[vary_index]=(name,value+b', Accept-Encoding')
+                    message['headers']=headers
+                await send(message)
+            await self.gzip_app(scope,receive,add_vary_header)
+        else:
+            await self.app(scope,receive,send)
+
 if not SECRET or len(SECRET)<32: raise RuntimeError('Set APP_SECRET to a random value of at least 32 characters.')
 if not ADMIN_PASSWORD or len(ADMIN_PASSWORD)<14: raise RuntimeError('Set ADMIN_PASSWORD to a unique password of at least 14 characters.')
 if not ADMIN_USER: raise RuntimeError('Set ADMIN_USERNAME to the Super Admin sign-in ID.')
+if not re.fullmatch(r'[A-Za-z0-9._-]{1,64}',PRIVACY_NOTICE_VERSION): raise RuntimeError('PRIVACY_NOTICE_VERSION must be a short version identifier.')
 if ADMIN_TOTP_SECRET and not re.fullmatch(r'[A-Z2-7]{32,64}',ADMIN_TOTP_SECRET): raise RuntimeError('ADMIN_TOTP_SECRET must be an unpadded Base32 secret of 32 to 64 characters.')
+if PII_FIELD_ENCRYPTION_ENABLED and (not KMS_TRANSIT_URL or not KMS_TOKEN):
+    raise RuntimeError('KMS_TRANSIT_URL and KMS_TOKEN are required when field encryption is enabled.')
+if (PII_FIELD_ENCRYPTION_REQUIRE_CIPHERTEXT or PII_FIELD_ENCRYPTION_ERASE_PLAINTEXT) and not PII_FIELD_ENCRYPTION_ENABLED:
+    raise RuntimeError('Ciphertext enforcement and plaintext erasure require PII_FIELD_ENCRYPTION_ENABLED=true.')
+if ADMIN_GATE_ENABLED and len(ADMIN_GATE_TOKEN)<32:
+    raise RuntimeError('ADMIN_GATE_TOKEN must contain at least 32 characters when the Admin gate is enabled.')
 COOKIE_SECURE=os.getenv('COOKIE_SECURE','false').strip().lower()=='true'
 cors_origins=[origin.strip().rstrip('/') for origin in os.getenv('CORS_ORIGINS','http://localhost:18001,http://127.0.0.1:18001,http://localhost:8080,http://127.0.0.1:8080,http://localhost:3000,http://127.0.0.1:3000').split(',') if origin.strip()]
 if '*' in cors_origins: raise RuntimeError('CORS_ORIGINS cannot contain a wildcard when credentialed requests are enabled.')
@@ -90,6 +189,8 @@ def valid_totp_secret(secret):
 
 def validate_production_config():
     if APP_ENV!='production': return
+    if not SESSION_ROTATION_ENABLED: raise RuntimeError('Production requires SESSION_ROTATION_ENABLED=true.')
+    if not UPLOAD_SCANNING_ENABLED: raise RuntimeError('Production requires UPLOAD_SCANNING_ENABLED=true.')
     if not re.fullmatch(r'[0-9a-fA-F]{64,}',SECRET) or len(set(SECRET.lower()))<12: raise RuntimeError('Production APP_SECRET must be 64+ diverse hexadecimal characters generated from at least 32 random bytes.')
     if not valid_totp_secret(ADMIN_TOTP_SECRET): raise RuntimeError('Production requires a valid ADMIN_TOTP_SECRET for Super Admin MFA.')
     if not COOKIE_SECURE: raise RuntimeError('Production requires COOKIE_SECURE=true.')
@@ -139,6 +240,34 @@ def validate_production_config():
             raise RuntimeError('FORWARDED_ALLOW_IPS must contain only valid proxy IPs or CIDRs.')
         if network.prefixlen==0:
             raise RuntimeError('FORWARDED_ALLOW_IPS cannot trust every address.')
+    if not RETENTION_SCHEDULE_ENABLED: raise RuntimeError('Production requires RETENTION_SCHEDULE_ENABLED=true and the Celery scheduler running.')
+    if PERSONAL_DATA_RETENTION_DAYS<1: raise RuntimeError('Production requires an approved positive PERSONAL_DATA_RETENTION_DAYS value.')
+    if os.getenv('BACKUP_SCHEDULE_ENABLED','false').strip().lower()!='true': raise RuntimeError('Production requires BACKUP_SCHEDULE_ENABLED=true.')
+    if not is_post_quantum_age_recipient(os.getenv('BACKUP_AGE_RECIPIENT','').strip()):
+        raise RuntimeError('Production requires an age 1.4 post-quantum BACKUP_AGE_RECIPIENT.')
+    privacy_notice_path=SITE_ROOT/'privacy.html'
+    if PRIVACY_NOTICE_VERSION.lower().startswith(('draft','replace','todo')) or not privacy_notice_path.is_file():
+        raise RuntimeError('Production requires an approved privacy notice and PRIVACY_NOTICE_VERSION.')
+    privacy_notice_text=privacy_notice_path.read_text(encoding='utf-8')
+    normalized_notice=privacy_notice_text.casefold()
+    if ('[[' in privacy_notice_text or ']]' in privacy_notice_text
+            or 'draft — approval required' in normalized_notice
+            or 'not approved for production' in normalized_notice):
+        raise RuntimeError('Production privacy notice still contains approval placeholders or draft text.')
+    if not ADMIN_GATE_ENABLED or len(ADMIN_GATE_TOKEN)<32:
+        raise RuntimeError('Production requires ADMIN_GATE_ENABLED=true and a protected ADMIN_GATE_TOKEN.')
+    if not PII_FIELD_ENCRYPTION_ENABLED or not PII_FIELD_ENCRYPTION_REQUIRE_CIPHERTEXT or not PII_FIELD_ENCRYPTION_ERASE_PLAINTEXT:
+        raise RuntimeError('Production requires enabled field encryption, ciphertext enforcement, and plaintext erasure.')
+    if not KMS_TRANSIT_URL or not KMS_TOKEN:
+        raise RuntimeError('Production requires OpenBao Transit URL and a restricted KMS_TOKEN.')
+    if not KMS_CA_FILE or not Path(KMS_CA_FILE).is_file():
+        raise RuntimeError('Production requires a readable KMS_CA_FILE for the self-hosted OpenBao certificate.')
+    if not KMS_TOKEN_RENEWAL_ENABLED:
+        raise RuntimeError('Production requires KMS_TOKEN_RENEWAL_ENABLED=true for renewable Transit credentials.')
+    if PASSWORD_RESET_ENABLED:
+        reset_origin=os.getenv('PUBLIC_SITE_URL','').strip().rstrip('/')
+        if not reset_origin or reset_origin not in cors_origins:
+            raise RuntimeError('Enabled password reset requires PUBLIC_SITE_URL to exactly match a configured HTTPS CORS origin.')
 
 validate_production_config()
 if DATABASE_URL.startswith('sqlite'):
@@ -152,7 +281,11 @@ else:
                          max_overflow=DATABASE_MAX_OVERFLOW,pool_timeout=DATABASE_POOL_TIMEOUT_SECONDS,pool_recycle=1800)
 SessionLocal=sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
 redis_client=Redis.from_url(REDIS_URL,socket_connect_timeout=2,socket_timeout=2,health_check_interval=30) if REDIS_URL else None
+kms_client=OpenBaoTransit(KMS_TRANSIT_URL,KMS_TOKEN,KMS_PII_KEY,KMS_LOOKUP_KEY,timeout=3,require_tls=APP_ENV=='production',ca_file=KMS_CA_FILE,
+                          renewal_enabled=KMS_TOKEN_RENEWAL_ENABLED,renewal_interval=KMS_TOKEN_RENEWAL_INTERVAL_SECONDS) if KMS_TRANSIT_URL and KMS_TOKEN else None
 signer=URLSafeTimedSerializer(SECRET,salt='itclub-admin-session-v1',signer_kwargs={'digest_method':hashlib.sha256,'key_derivation':'hmac'})
+export_signer=URLSafeTimedSerializer(SECRET,salt='itclub-private-export-v1',signer_kwargs={'digest_method':hashlib.sha256,'key_derivation':'hmac'})
+PRIVATE_DOWNLOAD_URL_TTL_SECONDS=bounded_env_int('PRIVATE_DOWNLOAD_URL_TTL_SECONDS',300,30,900)
 init_telemetry(os.getenv('OTEL_SERVICE_NAME','itclub-api'))
 instrument_database(engine)
 
@@ -201,16 +334,96 @@ def db():
     s=SessionLocal()
     try: yield s
     finally: s.close()
+PRIVATE_RECORD_KINDS={'membership','registration','contact'}
+def record_aad(record,field):
+    return f'itclub-record-v1:{record.public_id}:{field}'
+def record_plaintext_values(record):
+    return {'name':record.name or '','email':record.email or '',
+            'payload':record.payload if isinstance(record.payload,dict) else {}}
+def encrypt_record_values(record,values):
+    if kms_client is None: raise HTTPException(503,'Protected records are temporarily unavailable.')
+    if not record.public_id: record.public_id=secrets.token_hex(16).upper()
+    payload=json.dumps(values['payload'],ensure_ascii=False,separators=(',',':'),sort_keys=True)
+    try:
+        return {'format':1,
+                'name':kms_client.encrypt(values['name'],'itclub-record-v1:'+record.public_id+':name'),
+                'email':kms_client.encrypt(values['email'],'itclub-record-v1:'+record.public_id+':email'),
+                'payload':kms_client.encrypt(payload,'itclub-record-v1:'+record.public_id+':payload')}
+    except KmsUnavailable:
+        raise HTTPException(503,'Protected records are temporarily unavailable.') from None
+def decrypt_record_values(record,envelope):
+    if kms_client is None or not isinstance(envelope,dict) or envelope.get('format')!=1:
+        raise HTTPException(503,'Protected records are temporarily unavailable.')
+    try:
+        name=kms_client.decrypt(envelope['name'],record_aad(record,'name'))
+        email=kms_client.decrypt(envelope['email'],record_aad(record,'email'))
+        payload=json.loads(kms_client.decrypt(envelope['payload'],record_aad(record,'payload')))
+    except (KmsUnavailable,KeyError,TypeError,ValueError):
+        raise HTTPException(503,'Protected records are temporarily unavailable.') from None
+    if not isinstance(payload,dict): raise HTTPException(503,'Protected records are temporarily unavailable.')
+    return {'name':name,'email':email,'payload':payload}
+def email_lookup_value(email):
+    normalized=str(email or '').strip().casefold()
+    if not PII_FIELD_ENCRYPTION_ENABLED: return normalized
+    if kms_client is None: raise HTTPException(503,'Protected records are temporarily unavailable.')
+    try: return kms_client.hmac(normalized)
+    except KmsUnavailable: raise HTTPException(503,'Protected records are temporarily unavailable.') from None
+@event.listens_for(Record,'load')
+def decrypt_private_record_on_load(record,_context):
+    if record.kind not in PRIVATE_RECORD_KINDS: return
+    if record.personal_data_ciphertext:
+        values=decrypt_record_values(record,record.personal_data_ciphertext)
+        for field,value in values.items(): set_committed_value(record,field,value)
+    elif PII_FIELD_ENCRYPTION_ENABLED and PII_FIELD_ENCRYPTION_REQUIRE_CIPHERTEXT:
+        raise HTTPException(503,'Protected records are temporarily unavailable.')
+@event.listens_for(Record,'refresh')
+def decrypt_private_record_on_refresh(record,_context,_attrs):
+    decrypt_private_record_on_load(record,_context)
+@event.listens_for(Session,'before_flush')
+def encrypt_private_records_before_flush(session,_flush_context,_instances):
+    if not PII_FIELD_ENCRYPTION_ENABLED: return
+    pending={record for record in session.new.union(session.dirty) if isinstance(record,Record) and record.kind in PRIVATE_RECORD_KINDS}
+    if not pending: return
+    values_by_object=session.info.setdefault('encrypted_record_values',{})
+    for record in pending:
+        values=record_plaintext_values(record)
+        envelope=encrypt_record_values(record,values)
+        try: lookup_hash=kms_client.hmac((values['email'] or '').strip().casefold())
+        except KmsUnavailable: raise HTTPException(503,'Protected records are temporarily unavailable.') from None
+        values_by_object[id(record)]=(record,values)
+        record.personal_data_ciphertext=envelope
+        record.email_lookup_hmac=lookup_hash
+        if PII_FIELD_ENCRYPTION_ERASE_PLAINTEXT:
+            record.name=''
+            record.email=''
+            record.payload={}
+@event.listens_for(Session,'after_flush_postexec')
+def restore_private_values_after_flush(session,_flush_context):
+    for record,values in session.info.pop('encrypted_record_values',{}).values():
+        for field,value in values.items(): set_committed_value(record,field,value)
 def audit_actor(account_id):
     return 'super_admin' if account_id is None else f'account:{account_id}'
-def audit(s,actor,action,resource,rid='',detail='',role=None,page='',commit=True):
+_audit_source=ContextVar('itclub_audit_source',default='')
+def audit(s,actor,action,resource,rid='',detail='',role=None,page='',commit=True,result='success'):
     if role is None:
         role='super_admin' if actor=='super_admin' else 'anonymous' if actor=='anonymous' else 'unknown'
         if isinstance(actor,str) and actor.startswith('account:'):
             try: account=s.get(RbacAccount,int(actor.partition(':')[2]))
             except ValueError: account=None
             if account: role=account.role
-    s.add(Audit(actor=actor,action=action,resource=resource,resource_id=str(rid),detail=detail[:1000],role=role,page=page[:256]))
+    created_at=datetime.now(timezone.utc)
+    source=_audit_source.get()
+    safe_detail=redact_audit_detail(detail)
+    row=Audit(actor=actor,action=action,resource=resource,resource_id=str(rid),detail=safe_detail,role=role,page=page[:256],source=source,result=result,created_at=created_at)
+    if action!='page_view':
+        head=s.scalar(select(AuditChainHead).where(AuditChainHead.id==1).with_for_update())
+        previous_hash=head.entry_hash if head else AUDIT_CHAIN_GENESIS
+        entry=canonical_audit_entry(actor,action,resource,str(rid),safe_detail,role,page[:256],source,result,audit_timestamp_text(created_at))
+        row.previous_hash=previous_hash
+        row.entry_hash=audit_entry_hash(previous_hash,entry)
+        if head: head.entry_hash=row.entry_hash
+        else: s.add(AuditChainHead(id=1,entry_hash=row.entry_hash))
+    s.add(row)
     if commit: s.commit()
 
 def recycle_item(s,item_type,item_id,label,deleted_by,snapshot=None,deleted_at=None):
@@ -353,6 +566,26 @@ def public_site_file(site_path):
         vendor_prefix=SQLJS_ASSET_PREFIX
         vendor_roots=('assets/vendor/sqljs','frontend/node_modules/sql.js/dist')
         vendor_suffixes={'.js','.wasm'}
+    elif site_path.startswith(WEBR_ASSET_PREFIX):
+        vendor_prefix=WEBR_ASSET_PREFIX
+        vendor_roots=('assets/vendor/webr/0.6.1','frontend/node_modules/webr')
+        vendor_suffixes={'.data','.js','.json','.mjs','.wasm'}
+    elif site_path.startswith(RUBY_ASSET_PREFIX):
+        vendor_prefix=RUBY_ASSET_PREFIX
+        vendor_roots=('assets/vendor/ruby/3.4-wasm-wasi/2.11.1','frontend/node_modules/@ruby/3.4-wasm-wasi')
+        vendor_suffixes={'.js','.json','.wasm'}
+    elif site_path.startswith(RUBY_WASI_ASSET_PREFIX):
+        vendor_prefix=RUBY_WASI_ASSET_PREFIX
+        vendor_roots=('assets/vendor/ruby/wasm-wasi/2.11.1','frontend/node_modules/@ruby/wasm-wasi')
+        vendor_suffixes={'.js','.json'}
+    elif site_path.startswith(WASI_SHIM_ASSET_PREFIX):
+        vendor_prefix=WASI_SHIM_ASSET_PREFIX
+        vendor_roots=('assets/vendor/browser-wasi-shim/0.4.2','frontend/node_modules/@bjorn3/browser_wasi_shim')
+        vendor_suffixes={'.js','.json'}
+    elif site_path.startswith(PHP_CLI_WASM_ASSET_PREFIX):
+        vendor_prefix=PHP_CLI_WASM_ASSET_PREFIX
+        vendor_roots=('assets/vendor/php-cli-wasm/0.2.0','frontend/node_modules/php-cli-wasm')
+        vendor_suffixes={'.data','.js','.json','.mjs','.wasm'}
     if vendor_prefix:
         vendor_relative=PurePosixPath(site_path[len(vendor_prefix):])
         if (not vendor_relative.parts or any(part in {'','..','.'} or part.startswith('.') for part in vendor_relative.parts)
@@ -382,8 +615,59 @@ def current_admin(request:Request,s:Session=Depends(db)):
     try: data=signer.loads(token,max_age=60*60*8)
     except (BadSignature,SignatureExpired): raise HTTPException(401,'Session expired')
     digest=hashlib.sha256(token.encode()).hexdigest()
-    row=s.scalar(select(AdminSession).where(AdminSession.token_hash==digest,AdminSession.revoked==False))
-    if not row or row.expires_at.replace(tzinfo=timezone.utc)<datetime.now(timezone.utc): raise HTTPException(401,'Session expired')
+    now=datetime.now(timezone.utc)
+    query=select(AdminSession).where(AdminSession.token_hash==digest,AdminSession.revoked.is_(False))
+    if request.url.path=='/api/auth/refresh': query=query.with_for_update()
+    row=s.scalar(query)
+    if not row:
+        family_id=data.get('session_family')
+        generation=data.get('session_generation')
+        if isinstance(family_id,str) and isinstance(generation,int) and not isinstance(generation,bool):
+            family_query=select(AdminSession).where(AdminSession.family_id==family_id)
+            if request.url.path=='/api/auth/refresh': family_query=family_query.with_for_update()
+            family=s.scalar(family_query)
+            if family and not family.revoked:
+                rotated_at=family.rotated_at
+                if rotated_at and rotated_at.tzinfo is None: rotated_at=rotated_at.replace(tzinfo=timezone.utc)
+                concurrent=(generation==family.generation-1 and family.previous_token_hash
+                            and hmac.compare_digest(family.previous_token_hash,digest) and rotated_at
+                            and now-rotated_at<=timedelta(seconds=SESSION_ROTATION_GRACE_SECONDS))
+                if concurrent:
+                    row=family
+                elif generation<family.generation:
+                    family.revoked=True
+                    s.commit()
+                    raise HTTPException(401,'Session expired')
+        else:
+            legacy_query=select(AdminSession).where(AdminSession.previous_token_hash==digest,AdminSession.revoked.is_(False))
+            legacy=s.scalar(legacy_query)
+            if legacy:
+                rotated_at=legacy.rotated_at
+                if rotated_at and rotated_at.tzinfo is None: rotated_at=rotated_at.replace(tzinfo=timezone.utc)
+                if rotated_at and now-rotated_at<=timedelta(seconds=SESSION_ROTATION_GRACE_SECONDS): row=legacy
+                else:
+                    legacy.revoked=True
+                    s.commit()
+                    raise HTTPException(401,'Session expired')
+    if not row or row.revoked: raise HTTPException(401,'Session expired')
+    if row.family_id and data.get('session_family') and (data.get('session_family')!=row.family_id or data.get('session_generation')!=row.generation):
+        previous=(data.get('session_family')==row.family_id and data.get('session_generation')==row.generation-1
+                  and row.previous_token_hash and hmac.compare_digest(row.previous_token_hash,digest)
+                  and row.rotated_at and now-(row.rotated_at.replace(tzinfo=timezone.utc) if row.rotated_at.tzinfo is None else row.rotated_at)
+                  <=timedelta(seconds=SESSION_ROTATION_GRACE_SECONDS))
+        if not previous:
+            if data.get('session_family')==row.family_id and isinstance(data.get('session_generation'),int) and data['session_generation']<row.generation:
+                row.revoked=True
+                s.commit()
+            raise HTTPException(401,'Session expired')
+    expires_at=row.expires_at
+    if expires_at.tzinfo is None: expires_at=expires_at.replace(tzinfo=timezone.utc)
+    if expires_at<now: raise HTTPException(401,'Session expired')
+    last_active=row.last_active_at or row.created_at or now
+    if last_active.tzinfo is None: last_active=last_active.replace(tzinfo=timezone.utc)
+    if now-last_active>=timedelta(minutes=5):
+        row.last_active_at=now
+        s.commit()
     username=data.get('user')
     if not isinstance(username,str): raise HTTPException(401,'Session expired')
     if hmac.compare_digest(username.encode('utf-8'),ADMIN_USER.encode('utf-8')):
@@ -426,6 +710,12 @@ GALLERY_IMAGE_PROCESS_SLOTS=BoundedSemaphore(2)
 MAX_API_REQUEST_BYTES=64*1024
 MAX_PUBLIC_FORM_REQUEST_BYTES=16*1024
 MAX_LOGIN_REQUEST_BYTES=4*1024
+
+def scan_uploaded_content(data,max_bytes):
+    if not UPLOAD_SCANNING_ENABLED: return
+    try: CLAMAV_SCANNER.scan(data,max_bytes)
+    except MalwareDetected: raise HTTPException(415,'The upload was rejected by malware scanning.')
+    except ScannerUnavailable: raise HTTPException(503,'Malware scanning is temporarily unavailable.')
 
 class MediaRequestSizeLimitMiddleware:
     def __init__(self, app): self.app=app
@@ -491,7 +781,7 @@ class ApiRequestSizeLimitMiddleware:
         path=scope['path']
         limit=MAX_API_REQUEST_BYTES
         if path=='/api/auth/login': limit=MAX_LOGIN_REQUEST_BYTES
-        elif path in {'/api/public/memberships','/api/public/registrations','/api/public/selection-check','/api/public/selection-check-by-name','/api/public/contacts'}:
+        elif path in {'/api/public/memberships','/api/public/registrations','/api/public/selection-check','/api/public/contacts'}:
             limit=MAX_PUBLIC_FORM_REQUEST_BYTES
 
         content_lengths=[value for name,value in scope.get('headers',[]) if name.lower()==b'content-length']
@@ -525,11 +815,43 @@ class ApiRequestSizeLimitMiddleware:
 
 app.add_middleware(MediaRequestSizeLimitMiddleware)
 app.add_middleware(ApiRequestSizeLimitMiddleware)
+app.add_middleware(PublicAssetCompressionMiddleware)
+
+class AdminAccessGateMiddleware:
+    def __init__(self,app): self.app=app
+    async def __call__(self,scope,receive,send):
+        path=scope.get('path','')
+        gated_prefixes=('/api/auth','/api/admin','/api/super-admin','/api/member')
+        guarded=(path=='/admin' or path.startswith('/admin/') or any(path==prefix or path.startswith(prefix+'/') for prefix in gated_prefixes))
+        if not ADMIN_GATE_ENABLED or scope.get('type')!='http' or not guarded or scope.get('method')=='OPTIONS':
+            await self.app(scope,receive,send)
+            return
+        values=[value for name,value in scope.get('headers',[]) if name.lower()==b'x-itclub-admin-gate']
+        try: provided=values[0].decode('ascii') if len(values)==1 else ''
+        except UnicodeDecodeError: provided=''
+        if not hmac.compare_digest(provided,ADMIN_GATE_TOKEN):
+            response=JSONResponse({'detail':'Admin access gate required.'},status_code=403,headers={'Cache-Control':'private, no-store'})
+            await response(scope,receive,send)
+            return
+        await self.app(scope,receive,send)
+
+class AuditSourceMiddleware:
+    def __init__(self,app): self.app=app
+    async def __call__(self,scope,receive,send):
+        if scope.get('type')!='http':
+            await self.app(scope,receive,send)
+            return
+        address=(scope.get('client') or ('',0))[0]
+        source=hmac.new(SECRET.encode('utf-8'),b'itclub-audit-source-v1\0'+str(address).encode('utf-8'),hashlib.sha256).hexdigest() if address else ''
+        context_token=_audit_source.set(source)
+        try: await self.app(scope,receive,send)
+        finally: _audit_source.reset(context_token)
 
 class RateLimiter:
     def __init__(self,redis_backend=None):
         self.redis_backend=redis_backend
         self._requests=OrderedDict()
+        self._login_backoff=OrderedDict()
         self._lock=Lock()
     def retry_after(self,key,limit,window_seconds):
         if self.redis_backend is not None:
@@ -549,6 +871,55 @@ class RateLimiter:
             if len(timestamps)>=limit: return max(1,math.ceil(window_seconds-(now-timestamps[0])))
             timestamps.append(now)
             return None
+    @staticmethod
+    def _login_backoff_keys(identity):
+        identity_hash=hashlib.sha256(identity.encode('utf-8')).hexdigest()
+        prefix=f'itclub:login-backoff:{identity_hash}'
+        return f'{prefix}:attempts',f'{prefix}:blocked'
+    def login_backoff_retry_after(self,identity):
+        attempts_key,blocked_key=self._login_backoff_keys(identity)
+        if self.redis_backend is not None:
+            remaining=self.redis_backend.pttl(blocked_key)
+            return max(1,math.ceil(remaining/1000)) if remaining>0 else None
+        now=time.monotonic()
+        with self._lock:
+            entry=self._login_backoff.get(identity)
+            if not entry: return None
+            attempts,expires_at,blocked_until=entry
+            if expires_at<=now:
+                self._login_backoff.pop(identity,None)
+                return None
+            if blocked_until>now: return max(1,math.ceil(blocked_until-now))
+            return None
+    def note_login_failure(self,identity):
+        attempts_key,blocked_key=self._login_backoff_keys(identity)
+        if self.redis_backend is not None:
+            return int(self.redis_backend.eval(_REDIS_LOGIN_BACKOFF_SCRIPT,2,attempts_key,blocked_key,900,3,2,60)) or None
+        now=time.monotonic()
+        with self._lock:
+            entry=self._login_backoff.get(identity)
+            attempts=entry[0]+1 if entry and entry[1]>now else 1
+            if len(self._login_backoff)>=10000 and identity not in self._login_backoff:
+                self._login_backoff.popitem(last=False)
+            delay=min(60,2**min(6,max(0,attempts-2))) if attempts>=3 else 0
+            self._login_backoff[identity]=(attempts,now+900,now+delay if delay else 0)
+            return delay or None
+    def clear_login_backoff(self,identity):
+        attempts_key,blocked_key=self._login_backoff_keys(identity)
+        if self.redis_backend is not None:
+            self.redis_backend.delete(attempts_key,blocked_key)
+        else:
+            with self._lock: self._login_backoff.pop(identity,None)
+
+_REDIS_LOGIN_BACKOFF_SCRIPT="""
+local attempts = redis.call('INCR', KEYS[1])
+if attempts == 1 then redis.call('EXPIRE', KEYS[1], tonumber(ARGV[1])) end
+if attempts < tonumber(ARGV[2]) then return 0 end
+local exponent = math.min(6, attempts - tonumber(ARGV[2]) + 1)
+local delay = math.min(tonumber(ARGV[4]), tonumber(ARGV[3]) * (2 ^ exponent))
+redis.call('SET', KEYS[2], '1', 'EX', delay)
+return delay
+"""
 
 _REDIS_RATE_LIMIT_SCRIPT="""
 local now = redis.call('TIME')
@@ -566,8 +937,8 @@ return 0
 """
 
 rate_limiter=RateLimiter(redis_client)
-API_RATE_LIMIT=10000 if APP_ENV=='test' else 120
-API_RATE_WINDOW_SECONDS=60
+API_RATE_LIMIT=10000 if APP_ENV=='test' else bounded_env_int('API_RATE_LIMIT',600,1,100000)
+API_RATE_WINDOW_SECONDS=bounded_env_int('API_RATE_WINDOW_SECONDS',60,1,3600)
 
 class ApiRateLimitMiddleware:
     def __init__(self,app): self.app=app
@@ -589,6 +960,8 @@ class ApiRateLimitMiddleware:
 
 app.add_middleware(ApiRateLimitMiddleware)
 app.add_middleware(CORSMiddleware,allow_origins=cors_origins,allow_credentials=True,allow_methods=['GET','POST','PUT','PATCH','DELETE'],allow_headers=['Content-Type','X-CSRF-Token'])
+app.add_middleware(AdminAccessGateMiddleware)
+app.add_middleware(AuditSourceMiddleware)
 def rate_limit_dependency(scope,limit,window_seconds):
     def enforce(request:Request):
         address=request.client.host if request.client else 'unknown'
@@ -600,55 +973,66 @@ def rate_limit_dependency(scope,limit,window_seconds):
     return Depends(enforce)
 
 login_rate_limit=rate_limit_dependency('admin-login',8,900)
-public_form_rate_limit=rate_limit_dependency('public-form',12,60)
-selection_check_rate_limit=rate_limit_dependency('selection-check',10,60)
+public_form_rate_limit=rate_limit_dependency('public-form',bounded_env_int('PUBLIC_FORM_RATE_LIMIT',120,1,100000),bounded_env_int('PUBLIC_FORM_RATE_WINDOW_SECONDS',60,1,3600))
+selection_check_rate_limit=rate_limit_dependency('selection-check',bounded_env_int('SELECTION_CHECK_RATE_LIMIT',120,1,100000),bounded_env_int('SELECTION_CHECK_RATE_WINDOW_SECONDS',60,1,3600))
+csp_report_rate_limit=rate_limit_dependency('csp-report',60,60)
+password_reset_request_rate_limit=rate_limit_dependency('password-reset-request',10,900)
+password_reset_redeem_rate_limit=rate_limit_dependency('password-reset-redeem',20,900)
+
+def login_identity_digest(username):
+    return hmac.new(SECRET.encode('utf-8'),username.strip().casefold().encode('utf-8'),hashlib.sha256).hexdigest()
 
 def record_failed_login(username,s=None):
-    username_digest=hmac.new(SECRET.encode('utf-8'),username.strip().casefold().encode('utf-8'),hashlib.sha256).hexdigest()
+    username_digest=login_identity_digest(username)
+    try: rate_limiter.note_login_failure(username_digest)
+    except RedisError: raise HTTPException(503,'Rate limiting is temporarily unavailable.')
     try: retry=rate_limiter.retry_after((username_digest,'admin-login-failure'),20,900)
     except RedisError: raise HTTPException(503,'Rate limiting is temporarily unavailable.')
     if retry is not None: raise HTTPException(429,'Too many sign-in attempts. Please try again later.',headers={'Retry-After':str(retry)})
-    if s is not None: audit(s,'anonymous','failed_login','auth','login',role='anonymous',page='/admin')
+    if s is not None: audit(s,'anonymous','failed_login','auth','login',role='anonymous',page='/admin',result='failure')
 
-class Login(BaseModel): username:str=Field(min_length=1,max_length=80); password:str=Field(min_length=1,max_length=256); totp_code:Optional[str]=Field(default=None,max_length=6)
-class AccountCreate(BaseModel):
+class StrictRequestModel(BaseModel):
+    model_config=ConfigDict(extra='forbid')
+
+class Login(StrictRequestModel): username:str=Field(min_length=1,max_length=80); password:str=Field(min_length=1,max_length=256); totp_code:Optional[str]=Field(default=None,max_length=6)
+class AccountCreate(StrictRequestModel):
     username:str=Field(min_length=3,max_length=80,pattern=r'^[A-Za-z0-9][A-Za-z0-9._@-]*$')
     password:str=Field(min_length=14,max_length=256)
     role:Literal['admin','member']
     permissions:Optional[list[str]]=None
-class AccountUpdate(BaseModel):
+class AccountUpdate(StrictRequestModel):
     username:Optional[str]=Field(default=None,min_length=3,max_length=80,pattern=r'^[A-Za-z0-9][A-Za-z0-9._@-]*$')
     role:Optional[Literal['admin','member']]=None
     active:Optional[bool]=None
     permissions:Optional[list[str]]=None
-class AccountBulkAction(BaseModel):
+class AccountBulkAction(StrictRequestModel):
     account_ids:list[int]=Field(min_length=1,max_length=100)
     action:Literal['block','unblock','delete']
-class PasswordReset(BaseModel): password:str=Field(min_length=14,max_length=256)
-class AuditSelection(BaseModel): ids:Optional[list[int]]=Field(default=None,max_length=500)
-class EmptyRecycleBinInput(BaseModel): confirmation:str=Field(min_length=1,max_length=32)
-class MemberDraftInput(BaseModel): title:str=Field(min_length=1,max_length=160); data:dict=Field(default_factory=dict)
-class Submission(BaseModel):
-    name:str=Field(min_length=2,max_length=160); email:EmailStr; data:dict=Field(default_factory=dict); website:Optional[str]=Field(default='',max_length=200)
-class SelectionCheck(BaseModel):
+class PasswordReset(StrictRequestModel): password:str=Field(min_length=14,max_length=256)
+class PasswordResetRequest(StrictRequestModel): email:EmailStr
+class PasswordResetRedeem(StrictRequestModel): token:str=Field(min_length=40,max_length=128); password:str=Field(min_length=14,max_length=256)
+class AuditSelection(StrictRequestModel): ids:Optional[list[int]]=Field(default=None,max_length=500)
+class EmptyRecycleBinInput(StrictRequestModel): confirmation:str=Field(min_length=1,max_length=32)
+class MemberDraftInput(StrictRequestModel): title:str=Field(min_length=1,max_length=160); data:dict=Field(default_factory=dict)
+class Submission(StrictRequestModel):
+    name:str=Field(min_length=2,max_length=160); email:EmailStr; consent:StrictBool; data:dict=Field(default_factory=dict); website:Optional[str]=Field(default='',max_length=200)
+class SelectionCheck(StrictRequestModel):
     reference:str=Field(pattern=r'^(?:[A-Fa-f0-9]{12}|[A-Fa-f0-9]{32})$')
-class SelectionNameCheck(BaseModel):
-    name:str=Field(min_length=2,max_length=160)
-class UpdateRecord(BaseModel): status:Optional[str]=Field(default=None,max_length=32); name:Optional[str]=Field(default=None,min_length=1,max_length=160); data:Optional[dict]=None
-class ContentInput(BaseModel): title:str=Field(min_length=1,max_length=160); data:dict=Field(default_factory=dict); status:Optional[str]=Field(default=None,max_length=32)
-class SiteSettingsUpdate(BaseModel):
+class UpdateRecord(StrictRequestModel): status:Optional[str]=Field(default=None,max_length=32); name:Optional[str]=Field(default=None,min_length=1,max_length=160); data:Optional[dict]=None
+class ContentInput(StrictRequestModel): title:str=Field(min_length=1,max_length=160); data:dict=Field(default_factory=dict); status:Optional[str]=Field(default=None,max_length=32)
+class SiteSettingsUpdate(StrictRequestModel):
     facebook_url:Optional[str]=Field(default=None,max_length=2048)
     instagram_url:Optional[str]=Field(default=None,max_length=2048)
     discord_url:Optional[str]=Field(default=None,max_length=2048)
     newsletter_url:Optional[str]=Field(default=None,max_length=2048)
-class SiteContentInput(BaseModel): content:dict
-class GalleryAlbumCreate(BaseModel):
+class SiteContentInput(StrictRequestModel): content:dict
+class GalleryAlbumCreate(StrictRequestModel):
     title:str=Field(min_length=1,max_length=160)
     category:Literal['event','workshop','club-moments']='event'
     description:str=Field(default='',max_length=2000)
     album_date:Optional[date]=None
     sort_order:int=Field(default=0,ge=-10000,le=10000)
-class GalleryAlbumUpdate(BaseModel):
+class GalleryAlbumUpdate(StrictRequestModel):
     title:Optional[str]=Field(default=None,min_length=1,max_length=160)
     category:Optional[Literal['event','workshop','club-moments']]=None
     description:Optional[str]=Field(default=None,max_length=2000)
@@ -656,7 +1040,7 @@ class GalleryAlbumUpdate(BaseModel):
     sort_order:Optional[int]=Field(default=None,ge=-10000,le=10000)
     cover_photo_id:Optional[int]=None
     published:Optional[bool]=None
-class GalleryPhotoUpdate(BaseModel):
+class GalleryPhotoUpdate(StrictRequestModel):
     caption:Optional[str]=Field(default=None,max_length=500)
     photo_date:Optional[date]=None
     sort_order:Optional[int]=Field(default=None,ge=-10000,le=10000)
@@ -674,6 +1058,14 @@ def health(s:Session=Depends(db)):
     if redis_client is not None:
         try: redis_client.ping()
         except RedisError: raise HTTPException(503,'Service temporarily unavailable')
+    if PII_FIELD_ENCRYPTION_ENABLED:
+        try:
+            if kms_client is None or not kms_client.health(): raise HTTPException(503,'Service temporarily unavailable')
+        except KmsUnavailable: raise HTTPException(503,'Service temporarily unavailable') from None
+    if UPLOAD_SCANNING_ENABLED:
+        try:
+            if not CLAMAV_SCANNER.health(): raise HTTPException(503,'Service temporarily unavailable')
+        except ScannerUnavailable: raise HTTPException(503,'Service temporarily unavailable') from None
     return {'status':'ok','service':'it-club-api'}
 
 @app.get('/')
@@ -691,6 +1083,11 @@ def api_root():
 def login(body:Login,request:Request,response:Response,s:Session=Depends(db)):
     verify_request_origin(request)
     submitted_username=body.username.strip()
+    identity=login_identity_digest(submitted_username)
+    try: backoff=rate_limiter.login_backoff_retry_after(identity)
+    except RedisError: raise HTTPException(503,'Rate limiting is temporarily unavailable.')
+    if backoff is not None:
+        raise HTTPException(429,'Too many sign-in attempts. Please try again later.',headers={'Retry-After':str(backoff)})
     account=None
     mfa_verified=False
     if hmac.compare_digest(submitted_username.encode('utf-8'),ADMIN_USER.encode('utf-8')):
@@ -722,7 +1119,9 @@ def login(body:Login,request:Request,response:Response,s:Session=Depends(db)):
             s.commit()
         if account.role=='admin' and APP_ENV=='production':
             account_secret=account_totp_secret(account)
-            if not account_secret: raise HTTPException(403,'Admin MFA must be provisioned by the Super Admin before this account can sign in.')
+            if not account_secret:
+                record_failed_login(submitted_username,s)
+                raise HTTPException(401,'Invalid username or password')
             if not verify_totp_code(account_secret,body.totp_code,f'admin:{account.id}'):
                 record_failed_login(submitted_username,s)
                 raise HTTPException(401,'Invalid username or password')
@@ -731,25 +1130,217 @@ def login(body:Login,request:Request,response:Response,s:Session=Depends(db)):
         role=account.role
         permissions=frozenset(value for value in (account.permissions or []) if isinstance(value,str) and value in allowed_permissions(role))
         account_id=account.id
+    try: rate_limiter.clear_login_backoff(identity)
+    except RedisError: raise HTTPException(503,'Rate limiting is temporarily unavailable.')
     now=datetime.now(timezone.utc)
     s.execute(delete(AdminSession).where(or_(AdminSession.revoked.is_(True),AdminSession.expires_at<=now)))
-    claims={'user':username,'account_id':account_id,'nonce':secrets.token_urlsafe(16),'mfa_verified':mfa_verified}
+    family_id=uuid4().hex
+    claims={'user':username,'account_id':account_id,'nonce':secrets.token_urlsafe(16),'mfa_verified':mfa_verified,
+            'session_family':family_id,'session_generation':0}
     if account and account.role=='admin' and account.mfa_nonce:
         claims['mfa_nonce_hash']=hashlib.sha256(account.mfa_nonce.encode('utf-8')).hexdigest()
     token=signer.dumps(claims)
-    s.add(AdminSession(token_hash=hashlib.sha256(token.encode()).hexdigest(),expires_at=now+timedelta(hours=8),account_id=account_id)); s.commit()
+    s.add(AdminSession(token_hash=hashlib.sha256(token.encode()).hexdigest(),family_id=family_id,generation=0,
+                       expires_at=now+timedelta(hours=8),account_id=account_id,
+                       device_label=admin_session_device_label(request.headers.get('user-agent','')),created_at=now,last_active_at=now)); s.commit()
     response.set_cookie('itclub_admin',token,httponly=True,secure=COOKIE_SECURE,samesite='strict',max_age=28800,path='/')
     response.set_cookie('itclub_csrf',secrets.token_urlsafe(24),httponly=False,secure=COOKIE_SECURE,samesite='strict',max_age=28800,path='/')
     audit(s,audit_actor(account_id),'login','session'); return {'authenticated':True,'username':username,'role':role,'permissions':sorted(permissions),'is_super_admin':role=='super_admin','acting_as':None}
+
+def rotate_session_credential(row,claims,response,now):
+    family_id=row.family_id or claims.get('session_family') or uuid4().hex
+    generation=max(0,int(row.generation or 0))
+    claims['session_family']=family_id
+    claims['session_generation']=generation+1
+    new_token=signer.dumps(claims)
+    row.family_id=family_id
+    row.generation=generation+1
+    row.previous_token_hash=row.token_hash
+    row.rotated_at=now
+    row.token_hash=hashlib.sha256(new_token.encode()).hexdigest()
+    row.expires_at=now+timedelta(hours=8)
+    row.last_active_at=now
+    response.set_cookie('itclub_admin',new_token,httponly=True,secure=COOKIE_SECURE,samesite='strict',max_age=28800,path='/')
+    return new_token
+
+@app.post('/api/auth/refresh')
+def refresh_session(request:Request,response:Response,user:Principal=Depends(current_admin),s:Session=Depends(db)):
+    csrf(request)
+    if not SESSION_ROTATION_ENABLED: raise HTTPException(503,'Session rotation is not enabled.')
+    token=request.cookies.get('itclub_admin','')
+    digest=hashlib.sha256(token.encode()).hexdigest()
+    row=s.scalar(select(AdminSession).where(or_(AdminSession.token_hash==digest,AdminSession.previous_token_hash==digest)).with_for_update())
+    if not row or row.revoked: raise HTTPException(401,'Session expired')
+    if hmac.compare_digest(row.previous_token_hash or '',digest):
+        return {'rotated':False,'expires_in':max(0,int((row.expires_at.replace(tzinfo=timezone.utc) if row.expires_at.tzinfo is None else row.expires_at).timestamp()-time.time()))}
+    try: claims=signer.loads(token,max_age=60*60*8)
+    except (BadSignature,SignatureExpired): raise HTTPException(401,'Session expired')
+    rotate_session_credential(row,claims,response,datetime.now(timezone.utc))
+    csrf_token=request.cookies.get('itclub_csrf')
+    if csrf_token:
+        response.set_cookie('itclub_csrf',csrf_token,httponly=False,secure=COOKIE_SECURE,samesite='strict',max_age=28800,path='/')
+    s.commit()
+    return {'rotated':True,'expires_in':28800}
+
+def password_reset_origin():
+    configured=os.getenv('PUBLIC_SITE_URL','').strip()
+    if not configured:
+        configured=next((origin for origin in cors_origins if origin.startswith('https://' if APP_ENV=='production' else ('https://','http://'))), '')
+    try:
+        parsed=urlsplit(configured)
+        parsed.port
+    except ValueError:
+        raise RuntimeError('Password-reset site origin is invalid.')
+    if (parsed.scheme not in ({'https'} if APP_ENV=='production' else {'http','https'}) or not parsed.netloc
+            or not parsed.hostname or parsed.username or parsed.password or parsed.path not in {'','/'}
+            or parsed.query or parsed.fragment):
+        raise RuntimeError('Password-reset site origin must be a public origin.')
+    origin=f'{parsed.scheme}://{parsed.netloc}'
+    if APP_ENV=='production' and origin not in cors_origins:
+        raise RuntimeError('PUBLIC_SITE_URL must exactly match a configured CORS origin.')
+    return origin
+
+def invalidate_pending_password_reset_tokens(s,account_id,now=None):
+    now=now or datetime.now(timezone.utc)
+    s.execute(update(PasswordResetToken).where(PasswordResetToken.account_id==account_id,
+                                               PasswordResetToken.consumed_at.is_(None),
+                                               PasswordResetToken.invalidated_at.is_(None)).values(invalidated_at=now))
+
+def deliver_password_reset_email(recipient,token):
+    try:
+        link=f'{password_reset_origin()}/password-reset.html#token={quote(token,safe="")}'
+        send_password_reset_email(recipient,link,SMTP_HOST,SMTP_PORT,SMTP_USERNAME,SMTP_PASSWORD,SMTP_FROM,SMTP_TIMEOUT_SECONDS)
+    except Exception as error:
+        logging.getLogger(__name__).warning('Password reset email delivery failed (%s).',type(error).__name__)
+
+@app.post('/api/public/password-reset/request',dependencies=[password_reset_request_rate_limit])
+def request_password_reset(body:PasswordResetRequest,request:Request,response:Response,background_tasks:BackgroundTasks,s:Session=Depends(db)):
+    verify_request_origin(request)
+    response.headers['Cache-Control']='private, no-store'
+    email=str(body.email).strip().casefold()
+    email_digest=login_identity_digest(email)
+    try:
+        retry=rate_limiter.retry_after((f'password-reset-email:{email_digest}','password-reset-email'),PASSWORD_RESET_EMAIL_LIMIT,900)
+    except RedisError:
+        raise HTTPException(503,'Password reset is temporarily unavailable.')
+    if retry is not None:
+        raise HTTPException(429,'Too many password-reset requests. Please try again later.',headers={'Retry-After':str(retry)})
+    if PASSWORD_RESET_ENABLED:
+        account=s.scalar(select(RbacAccount).where(RbacAccount.username==email,RbacAccount.active.is_(True),
+                                                  RbacAccount.deleted_at.is_(None)).with_for_update())
+        if account:
+            now=datetime.now(timezone.utc)
+            s.execute(delete(PasswordResetToken).where(PasswordResetToken.expires_at<=now))
+            invalidate_pending_password_reset_tokens(s,account.id,now)
+            token=secrets.token_urlsafe(32)
+            s.add(PasswordResetToken(account_id=account.id,token_hash=hashlib.sha256(token.encode()).hexdigest(),
+                                     issued_at=now,expires_at=now+timedelta(seconds=PASSWORD_RESET_TOKEN_TTL_SECONDS)))
+            s.commit()
+            background_tasks.add_task(deliver_password_reset_email,account.username,token)
+    return {'message':'If an eligible account exists, password-reset instructions will be sent.'}
+
+@app.post('/api/public/password-reset/redeem',dependencies=[password_reset_redeem_rate_limit])
+def redeem_password_reset(body:PasswordResetRedeem,request:Request,response:Response,s:Session=Depends(db)):
+    verify_request_origin(request)
+    response.headers['Cache-Control']='private, no-store'
+    now=datetime.now(timezone.utc)
+    digest=hashlib.sha256(body.token.encode()).hexdigest()
+    reset=s.scalar(select(PasswordResetToken).where(PasswordResetToken.token_hash==digest))
+    if not reset or reset.consumed_at or reset.invalidated_at:
+        raise HTTPException(400,'Reset link is invalid or expired.')
+    expires_at=reset.expires_at
+    if expires_at.tzinfo is None: expires_at=expires_at.replace(tzinfo=timezone.utc)
+    if expires_at<=now:
+        raise HTTPException(400,'Reset link is invalid or expired.')
+    account=s.scalar(select(RbacAccount).where(RbacAccount.id==reset.account_id).with_for_update())
+    if not account or not account.active or account.deleted_at is not None:
+        raise HTTPException(400,'Reset link is invalid or expired.')
+    reset=s.scalar(select(PasswordResetToken).where(PasswordResetToken.id==reset.id).with_for_update().execution_options(populate_existing=True))
+    if not reset or reset.consumed_at or reset.invalidated_at:
+        raise HTTPException(400,'Reset link is invalid or expired.')
+    expires_at=reset.expires_at
+    if expires_at.tzinfo is None: expires_at=expires_at.replace(tzinfo=timezone.utc)
+    if expires_at<=now:
+        raise HTTPException(400,'Reset link is invalid or expired.')
+    reset.consumed_at=now
+    account.password_salt=''
+    account.password_digest=password_hash(body.password)
+    s.execute(update(AdminSession).where(AdminSession.account_id==account.id,AdminSession.revoked.is_(False)).values(revoked=True))
+    invalidate_pending_password_reset_tokens(s,account.id,now)
+    s.commit()
+    audit(s,audit_actor(account.id),'password_reset','account',account.id,role=account.role,page='/password-reset.html')
+    return {'message':'Password updated. You can now sign in.'}
+
 @app.post('/api/auth/logout')
 def logout(request:Request,response:Response,user:Principal=Depends(current_admin),s:Session=Depends(db)):
     csrf(request)
-    token=request.cookies.get('itclub_admin'); row=s.scalar(select(AdminSession).where(AdminSession.token_hash==hashlib.sha256(token.encode()).hexdigest()))
+    token=request.cookies.get('itclub_admin'); digest=hashlib.sha256(token.encode()).hexdigest()
+    row=s.scalar(select(AdminSession).where(or_(AdminSession.token_hash==digest,AdminSession.previous_token_hash==digest)))
     if row: row.revoked=True; s.commit()
     response.delete_cookie('itclub_admin',path='/'); response.delete_cookie('itclub_csrf',path='/'); audit(s,audit_actor(user.account_id),'logout','session'); return {'ok':True}
 @app.get('/api/auth/me')
 def me(user:Principal=Depends(current_admin)):
     return {'username':user.username,'authenticated':True,'role':user.role,'permissions':sorted(user.permissions),'is_super_admin':user.is_super_admin,'acting_as':user.acting_as}
+
+def admin_session_device_label(user_agent):
+    raw=(user_agent or '').casefold()
+    browser='Browser'
+    if 'edg/' in raw: browser='Edge'
+    elif 'firefox/' in raw: browser='Firefox'
+    elif 'chrome/' in raw and 'chromium/' not in raw: browser='Chrome'
+    elif 'safari/' in raw and 'chrome/' not in raw: browser='Safari'
+    device='Device'
+    if 'android' in raw: device='Android'
+    elif 'iphone' in raw or 'ipad' in raw or 'ios' in raw: device='iOS'
+    elif 'windows' in raw: device='Windows'
+    elif 'macintosh' in raw or 'mac os' in raw: device='Mac'
+    elif 'linux' in raw: device='Linux'
+    return f'{browser} on {device}'
+
+def serialize_admin_session(row,current_digest):
+    return {'id':row.id,'device':row.device_label or 'Unknown device','created_at':audit_timestamp_text(row.created_at),
+            'last_active_at':audit_timestamp_text(row.last_active_at),'expires_at':audit_timestamp_text(row.expires_at),
+            'current':hmac.compare_digest(row.token_hash,current_digest) or hmac.compare_digest(row.previous_token_hash or '',current_digest)}
+
+@app.get('/api/auth/sessions')
+def list_my_sessions(request:Request,user:Principal=Depends(current_admin),s:Session=Depends(db)):
+    now=datetime.now(timezone.utc)
+    token=request.cookies.get('itclub_admin','')
+    digest=hashlib.sha256(token.encode()).hexdigest()
+    rows=s.scalars(select(AdminSession).where(AdminSession.account_id==user.account_id,AdminSession.revoked.is_(False),AdminSession.expires_at>now).order_by(AdminSession.last_active_at.desc())).all()
+    audit(s,audit_actor(user.account_id),'read','session_inventory','self',role=user.role,page='/admin/sessions')
+    return [serialize_admin_session(row,digest) for row in rows]
+
+@app.post('/api/auth/sessions/others/revoke')
+def revoke_other_sessions(request:Request,user:Principal=Depends(current_admin),s:Session=Depends(db)):
+    csrf(request)
+    token=request.cookies.get('itclub_admin','')
+    digest=hashlib.sha256(token.encode()).hexdigest()
+    rows=s.scalars(select(AdminSession).where(AdminSession.account_id==user.account_id,AdminSession.revoked.is_(False))).all()
+    revoked=0
+    for row in rows:
+        if not (hmac.compare_digest(row.token_hash,digest) or hmac.compare_digest(row.previous_token_hash or '',digest)):
+            row.revoked=True
+            revoked+=1
+    audit(s,audit_actor(user.account_id),'revoke','other_sessions',str(revoked),role=user.role,page='/admin/sessions',commit=False)
+    s.commit()
+    return {'revoked':revoked}
+
+@app.post('/api/auth/sessions/{session_id}/revoke')
+def revoke_session(session_id:int,request:Request,response:Response,user:Principal=Depends(current_admin),s:Session=Depends(db)):
+    csrf(request)
+    row=s.get(AdminSession,session_id)
+    if not row or row.account_id!=user.account_id or row.revoked: raise HTTPException(404,'Session not found')
+    current_token=request.cookies.get('itclub_admin','')
+    current_digest=hashlib.sha256(current_token.encode()).hexdigest()
+    is_current=hmac.compare_digest(row.token_hash,current_digest) or hmac.compare_digest(row.previous_token_hash or '',current_digest)
+    row.revoked=True
+    audit(s,audit_actor(user.account_id),'revoke','session',row.id,role=user.role,page='/admin/sessions',commit=False)
+    s.commit()
+    if is_current:
+        response.delete_cookie('itclub_admin',path='/')
+        response.delete_cookie('itclub_csrf',path='/')
+    return {'revoked':True,'current':is_current}
 
 def serialize_account(account):
     permissions=account.permissions if isinstance(account.permissions,list) else []
@@ -776,14 +1367,12 @@ def reserve_username(username,s,exclude_id=None):
 
 def rotate_super_admin_session(request,response,s,view_as_account_id=None):
     old_token=request.cookies.get('itclub_admin')
-    row=s.scalar(select(AdminSession).where(AdminSession.token_hash==hashlib.sha256(old_token.encode()).hexdigest()))
+    row=s.scalar(select(AdminSession).where(AdminSession.token_hash==hashlib.sha256(old_token.encode()).hexdigest()).with_for_update())
     if not row or row.account_id is not None: raise HTTPException(401,'Session expired')
     claims={'user':ADMIN_USER,'account_id':None,'nonce':secrets.token_urlsafe(16),'mfa_verified':APP_ENV=='production'}
     if view_as_account_id is not None: claims['view_as_account_id']=view_as_account_id
-    new_token=signer.dumps(claims)
-    row.token_hash=hashlib.sha256(new_token.encode()).hexdigest()
+    rotate_session_credential(row,claims,response,datetime.now(timezone.utc))
     s.commit()
-    response.set_cookie('itclub_admin',new_token,httponly=True,secure=COOKIE_SECURE,samesite='strict',max_age=28800,path='/')
 
 @app.get('/api/super-admin/permissions')
 def permission_options(user:Principal=Depends(current_admin)):
@@ -836,6 +1425,7 @@ def bulk_update_accounts(body:AccountBulkAction,request:Request,user:Principal=D
         if account.active==active: continue
         account.active=active
         if not active:
+            invalidate_pending_password_reset_tokens(s,account.id)
             for session in s.scalars(select(AdminSession).where(AdminSession.account_id==account.id)).all(): session.revoked=True
         audit(s,actor,'unblock' if active else 'block','account',account.id,role=user.role,commit=False)
     s.commit()
@@ -876,7 +1466,10 @@ def update_account(account_id:int,body:AccountUpdate,request:Request,user:Princi
         if account.active!=body.active:
             account.active=body.active; changes['active']=body.active
             if not body.active:
+                invalidate_pending_password_reset_tokens(s,account.id)
                 for session in s.scalars(select(AdminSession).where(AdminSession.account_id==account.id)).all(): session.revoked=True
+    if any(key in changes for key in ('username','role')):
+        invalidate_pending_password_reset_tokens(s,account.id)
     if not changes: raise HTTPException(422,'The update does not change this account.')
     s.commit()
     audit_changes={key:value for key,value in changes.items() if key!='username'}
@@ -893,6 +1486,7 @@ def reset_account_password(account_id:int,body:PasswordReset,request:Request,use
     account=s.get(RbacAccount,account_id)
     if not account or account.deleted_at is not None: raise HTTPException(404,'Account not found')
     account.password_salt=''; account.password_digest=password_hash(body.password)
+    invalidate_pending_password_reset_tokens(s,account.id)
     for session in s.scalars(select(AdminSession).where(AdminSession.account_id==account.id)).all(): session.revoked=True
     s.commit(); audit(s,audit_actor(user.account_id),'reset_password','account',account.id)
     return {'reset':True,'account_id':account.id}
@@ -903,6 +1497,7 @@ def reset_account_mfa(account_id:int,request:Request,user:Principal=Depends(curr
     account=s.get(RbacAccount,account_id)
     if not account or account.deleted_at is not None or account.role!='admin': raise HTTPException(404,'Admin account not found')
     setup=issue_account_totp_setup(account)
+    invalidate_pending_password_reset_tokens(s,account.id)
     for session in s.scalars(select(AdminSession).where(AdminSession.account_id==account.id)).all(): session.revoked=True
     s.commit(); audit(s,audit_actor(user.account_id),'reset_mfa','account',account.id)
     return {'reset':True,'account_id':account.id,'mfa_setup':setup}
@@ -922,6 +1517,7 @@ def soft_delete_account(s,account,user):
     account.active=False
     account.deleted_at=now
     account.deleted_by=actor
+    invalidate_pending_password_reset_tokens(s,account.id,now)
     for session in s.scalars(select(AdminSession).where(AdminSession.account_id==account.id)).all():
         session.revoked=True
         session.account_id=None
@@ -973,11 +1569,10 @@ def super_admin_audit(search:Optional[str]=Query(default=None,max_length=120),ac
 
 def serialize_audit(row):
     return {'id':row.id,'actor':row.actor,'role':row.role,'action':row.action,'resource':row.resource,
-            'reference':row.resource_id,'page':row.page,'detail':row.detail,'created_at':row.created_at.isoformat()}
+            'reference':row.resource_id,'page':row.page,'detail':row.detail,'source':row.source,'result':row.result,
+            'entry_hash':row.entry_hash,'created_at':row.created_at.isoformat()}
 
-@app.get('/api/super-admin/audit/export')
-def export_activity_log(search:Optional[str]=Query(default=None,max_length=120),user:Principal=Depends(current_admin),s:Session=Depends(db)):
-    ensure_super_admin(user)
+def build_audit_export(search,user,s):
     filters=[]
     term=(search or '').strip().casefold()
     if term:
@@ -988,18 +1583,62 @@ def export_activity_log(search:Optional[str]=Query(default=None,max_length=120),
                            func.lower(Audit.page).like(pattern,escape='\\')))
     rows=s.scalars(select(Audit).where(*filters).order_by(Audit.created_at.desc(),Audit.id.desc())).all()
     output=io.StringIO(); writer=csv.writer(output)
-    writer.writerow(['time','user','role','action','page','resource','reference','detail'])
-    for row in rows: writer.writerow([csv_safe(value) for value in [row.created_at.isoformat(),row.actor,row.role,row.action,row.page,row.resource,row.resource_id,row.detail]])
-    return StreamingResponse(iter([output.getvalue()]),media_type='text/csv',headers={'Content-Disposition':'attachment; filename=activity-log.csv'})
+    writer.writerow(['time','user','role','action','page','resource','reference','source','result','detail'])
+    for row in rows: writer.writerow([csv_safe(value) for value in [row.created_at.isoformat(),row.actor,row.role,row.action,row.page,row.resource,row.resource_id,row.source,row.result,row.detail]])
+    audit(s,audit_actor(user.account_id),'export','audit_log','filtered',role=user.role,page='/admin/activity-log')
+    return StreamingResponse(iter([output.getvalue()]),media_type='text/csv',headers={'Content-Disposition':'attachment; filename=activity-log.csv','Cache-Control':'private, no-store','X-Content-Type-Options':'nosniff'})
+
+@app.get('/api/super-admin/audit/integrity')
+def audit_chain_integrity(user:Principal=Depends(current_admin),s:Session=Depends(db)):
+    ensure_super_admin(user)
+    rows=s.scalars(select(Audit).where(Audit.entry_hash.is_not(None)).order_by(Audit.id)).all()
+    expected_previous=AUDIT_CHAIN_GENESIS
+    valid=True
+    verified_entries=0
+    for row in rows:
+        entry=canonical_audit_entry(row.actor,row.action,row.resource,row.resource_id,row.detail,row.role,row.page,
+                                    row.source,row.result,audit_timestamp_text(row.created_at))
+        expected_hash=audit_entry_hash(expected_previous,entry)
+        if row.previous_hash!=expected_previous or not hmac.compare_digest(row.entry_hash,expected_hash):
+            valid=False
+            break
+        expected_previous=row.entry_hash
+        verified_entries+=1
+    head=s.get(AuditChainHead,1)
+    if not head or not hmac.compare_digest(head.entry_hash,expected_previous): valid=False
+    audit(s,audit_actor(user.account_id),'verify','audit_chain','integrity',role=user.role,page='/admin/activity-log',result='success' if valid else 'failure')
+    return {'valid':valid,'verified_entries':verified_entries,'head_hash':expected_previous}
+
+@app.post('/api/super-admin/audit/export/signed-link')
+def issue_audit_export_link(request:Request,search:Optional[str]=Query(default=None,max_length=120),user:Principal=Depends(current_admin),s:Session=Depends(db)):
+    ensure_super_admin(user); csrf(request)
+    claims={'purpose':'audit_export','search':(search or '').strip()[:120],'account_id':user.account_id,'username':user.username,
+            'session':hashlib.sha256(request.cookies.get('itclub_admin','').encode()).hexdigest()}
+    token=export_signer.dumps(claims)
+    audit(s,audit_actor(user.account_id),'issue','signed_export','audit_log',role=user.role,page='/admin/activity-log')
+    return {'url':f'/api/super-admin/audit/export/download/{quote(token,safe="")}', 'expires_in':PRIVATE_DOWNLOAD_URL_TTL_SECONDS}
+
+@app.get('/api/super-admin/audit/export/download/{token}')
+def download_signed_audit_export(token:str,request:Request,user:Principal=Depends(current_admin),s:Session=Depends(db)):
+    ensure_super_admin(user)
+    claims=verify_private_download_token(token,'audit_export',user,request)
+    search=claims.get('search')
+    if not isinstance(search,str) or len(search)>120: raise HTTPException(404,'Download link not found.')
+    return build_audit_export(search,user,s)
+
+@app.get('/api/super-admin/audit/export')
+def export_activity_log(search:Optional[str]=Query(default=None,max_length=120),user:Principal=Depends(current_admin),s:Session=Depends(db)):
+    ensure_super_admin(user)
+    return build_audit_export(search,user,s)
 
 @app.post('/api/super-admin/audit/clear')
 def clear_activity_log(request:Request,user:Principal=Depends(current_admin),s:Session=Depends(db),body:Optional[AuditSelection]=Body(default=None)):
     ensure_super_admin(user); csrf(request)
-    statement=delete(Audit)
+    statement=delete(Audit).where(Audit.action=='page_view')
     if body and body.ids is not None: statement=statement.where(Audit.id.in_(body.ids))
     result=s.execute(statement)
     actor=audit_actor(user.account_id)
-    audit(s,actor,'clear','audit','',f'{result.rowcount or 0} activity entries cleared',role=user.role,page='/admin/activity-log',commit=False)
+    audit(s,actor,'clear','audit','',f'{result.rowcount or 0} page-view entries cleared',role=user.role,page='/admin/activity-log',commit=False)
     s.commit()
     remaining=s.scalar(select(func.count()).select_from(Audit)) or 0
     return {'cleared':result.rowcount or 0,'remaining':remaining}
@@ -1063,8 +1702,9 @@ def restore_recycle_item(item_id:int,request:Request,user:Principal=Depends(curr
             if record.kind=='registration' and isinstance(record.payload,dict):
                 event_id=record.payload.get('event_id')
                 email=(record.email or '').strip().casefold()
-                if isinstance(event_id,str) and event_id and email and not s.get(RegistrationEmailGuard,{'email_normalized':email,'event_public_id':event_id}):
-                    s.add(RegistrationEmailGuard(email_normalized=email,event_public_id=event_id))
+                email_key=email_lookup_value(email)
+                if isinstance(event_id,str) and event_id and email and not s.get(RegistrationEmailGuard,{'email_normalized':email_key,'event_public_id':event_id}):
+                    s.add(RegistrationEmailGuard(email_normalized=email_key,event_public_id=event_id))
             invalidate_public_record_cache(record.kind,record.payload.get('slug') if record.kind=='content' and isinstance(record.payload,dict) else None)
         elif item_type=='draft':
             draft=s.get(MemberDraft,int(item.item_id))
@@ -1149,12 +1789,12 @@ def purge_recycle_item(s,item):
             data=record.payload if isinstance(record.payload,dict) else {}
             email=(record.email or '').strip().casefold()
             if record.kind=='membership' and email:
-                guard=s.get(MembershipEmailGuard,email)
+                guard=s.get(MembershipEmailGuard,email_lookup_value(email))
                 if guard: s.delete(guard)
             if record.kind=='registration':
                 event_id=data.get('event_id')
                 if isinstance(event_id,str) and event_id and email:
-                    guard=s.get(RegistrationEmailGuard,{'email_normalized':email,'event_public_id':event_id})
+                    guard=s.get(RegistrationEmailGuard,{'email_normalized':email_lookup_value(email),'event_public_id':event_id})
                     if guard: s.delete(guard)
             s.execute(delete(ContentVersion).where(ContentVersion.item_type=='record',ContentVersion.item_id.in_([str(record.id),record.public_id])))
             s.delete(record)
@@ -1229,13 +1869,25 @@ def list_member_drafts(user:Principal=Depends(current_admin),s:Session=Depends(d
     return [serialize_draft(draft) for draft in s.scalars(query.limit(200)).all()]
 
 @app.post('/api/member/drafts',status_code=201)
-def create_member_draft(body:MemberDraftInput,request:Request,user:Principal=Depends(current_admin),s:Session=Depends(db)):
+def create_member_draft(body:MemberDraftInput,request:Request,response:Response,user:Principal=Depends(current_admin),s:Session=Depends(db)):
     require_permission(user,'drafts:create'); csrf(request)
     if user.account_id is None: raise HTTPException(403,'A member account is required to create an assigned draft.')
     if not body.title.strip(): raise HTTPException(422,'Draft title is required.')
-    draft=MemberDraft(owner_id=user.account_id,title=body.title.strip(),payload=clean_payload(body.data))
-    s.add(draft); s.commit(); s.refresh(draft)
-    audit(s,audit_actor(user.account_id),'create','member_draft',draft.id)
+    title=body.title.strip()
+    payload=validate_member_draft_data(body.data)
+    entry,replay=begin_create_idempotency(request,s,'member:draft:create',{'title':title,'data':payload},user)
+    if replay:
+        reference=replay_idempotency_result(entry,response,'member_draft')
+        try: draft=s.get(MemberDraft,int(reference))
+        except (TypeError,ValueError): draft=None
+        if not draft or draft.deleted_at is not None or draft.owner_id!=user.account_id:
+            raise HTTPException(410,'The original draft result is no longer available.')
+        return serialize_draft(draft)
+    draft=MemberDraft(owner_id=user.account_id,title=title,payload=payload)
+    s.add(draft); s.flush()
+    mark_idempotency_result(entry,'member_draft',draft.id,201)
+    audit(s,audit_actor(user.account_id),'create','member_draft',draft.id,commit=False)
+    s.commit(); s.refresh(draft)
     return serialize_draft(draft)
 
 @app.patch('/api/member/drafts/{draft_id}')
@@ -1246,7 +1898,7 @@ def update_member_draft(draft_id:int,body:MemberDraftInput,request:Request,user:
     if not user.is_super_admin: query=query.where(MemberDraft.owner_id==user.account_id)
     draft=s.scalar(query)
     if not draft: raise HTTPException(404,'Draft not found')
-    draft.title=body.title.strip(); draft.payload=clean_payload(body.data); draft.updated_at=datetime.now(timezone.utc)
+    draft.title=body.title.strip(); draft.payload=validate_member_draft_data(body.data); draft.updated_at=datetime.now(timezone.utc)
     s.commit(); audit(s,audit_actor(user.account_id),'update','member_draft',draft.id)
     return serialize_draft(draft)
 
@@ -1294,6 +1946,9 @@ def is_local_development_same_origin(request:Request,origin:str):
         return False
 
 def csrf(request:Request,cookie_name='itclub_csrf'):
+    verify_cookie_csrf(request,cookie_name)
+
+def verify_cookie_csrf(request:Request,cookie_name='itclub_csrf'):
     cookie=request.cookies.get(cookie_name); header=request.headers.get('X-CSRF-Token')
     if not cookie or not header or not hmac.compare_digest(cookie,header): raise HTTPException(403,'CSRF validation failed')
     verify_request_origin(request)
@@ -1301,6 +1956,46 @@ def clean_payload(data):
     try: serialized=json.dumps(data,ensure_ascii=False,allow_nan=False,separators=(',',':'))
     except (TypeError,ValueError,RecursionError): raise HTTPException(422,'Submission must contain valid JSON data')
     if len(serialized)>12000: raise HTTPException(413,'Submission too large')
+    return data
+
+PUBLIC_SUBMISSION_FIELDS={
+    'membership':{'class','section','stream','phone','interest','portfolio','motivation'},
+    'registration':{'class','section','stream','event_id','event'},
+    'contact':{'subject','message'},
+}
+RECORD_DATA_FIELDS={
+    'event':{'date','description','summary','location','registration_open','image','order','email','url','link'},
+    'team':{'role','bio','group','image','order','email','url','link'},
+    'content':{'slug','title','summary','description','announcement','message','image','email','url','link'},
+}
+
+def validate_allowed_payload(data,allowed,message):
+    data=clean_payload(data)
+    if not isinstance(data,dict) or set(data)-allowed:
+        raise HTTPException(422,message)
+    return data
+
+def validate_submission_data(kind,data,allow_internal=False):
+    allowed=PUBLIC_SUBMISSION_FIELDS.get(kind)
+    if allowed is None: raise HTTPException(422,'This submission type is not supported.')
+    if allow_internal: allowed=allowed|{'_privacy_consent'}
+    data=validate_allowed_payload(data,allowed,'Submission contains unsupported fields.')
+    if '_privacy_consent' in data:
+        consent=data['_privacy_consent']
+        if (not allow_internal or not isinstance(consent,dict) or set(consent)-{'notice_version','accepted_at'}
+                or not isinstance(consent.get('notice_version'),str) or not isinstance(consent.get('accepted_at'),str)):
+            raise HTTPException(422,'Submission contains an invalid privacy-consent record.')
+    if kind=='registration':
+        for field in ('event_id','event'):
+            if field in data and not isinstance(data[field],str):
+                raise HTTPException(422,'Event ID is invalid.')
+    if kind=='registration': data.pop('event',None)
+    return data
+
+def validate_member_draft_data(data):
+    data=validate_allowed_payload(data,{'summary'},'Draft contains unsupported fields.')
+    if 'summary' in data and (not isinstance(data['summary'],str) or len(data['summary'])>2000):
+        raise HTTPException(422,'Draft summary is invalid or too long.')
     return data
 
 CMS_TEXT_LIMITS={
@@ -1336,10 +2031,13 @@ def validate_public_media_reference(value,field='image'):
     return value
 
 def validate_public_content_data(kind,data):
-    data=clean_payload(data)
-    if not isinstance(data,dict): raise HTTPException(422,'Website content must be an object.')
+    allowed=RECORD_DATA_FIELDS.get(kind)
+    if allowed is None: raise HTTPException(422,'This website content type is not supported.')
+    data=validate_allowed_payload(data,allowed,'Website content contains unsupported fields.')
     for key,value in data.items():
         if isinstance(value,str) and (len(value)>5000 or '\x00' in value): raise HTTPException(422,'A website content field is invalid or too long.')
+        if key=='email' and (not isinstance(value,str) or len(value)>254 or '\x00' in value):
+            raise HTTPException(422,'Email field is invalid or too long.')
         if key in CMS_TEXT_LIMITS:
             if not isinstance(value,str) or len(value)>CMS_TEXT_LIMITS[key]: raise HTTPException(422,f'{key.replace("_"," ").title()} is invalid or too long.')
             data[key]=value.strip()
@@ -1418,12 +2116,12 @@ SITE_CONTENT_DEFAULTS={
         },
         'join':{'hero_title':'Become a Member of IT club','hero_summary':'Join a vibrant community of developers, ethical hackers, designers, and AI builders.','form_title':'Application Form','form_copy':'Please fill in accurate details so our Executive Committee can review your application.','submit_label':'Submit Membership Application'},
         'results':{
-            'hero_title':'IT Club Selection Results','hero_summary':'Search your full name to see your official IT Club selection result.',
-            'check_title':'Check your selection','check_copy':'Enter the full name you used on your membership application.',
+            'hero_title':'IT Club Selection Results','hero_summary':'Check your result with the private reference supplied after your membership application.',
+            'check_title':'Check your selection','check_copy':'Enter the reference ID from your membership application confirmation.',
             'section_title':'Verified results','section_copy':'Results are shared here once the details have been confirmed by the club team.',
             'empty_title':'No verified results yet','empty_copy':'There are no official results to display right now. Check back for confirmed updates from club events and competitions.',
         },
-        'programs':{'hero_title':'IT Club Code Lab','hero_summary':'Practice programming in a safe, browser-isolated workspace. Python, JavaScript, and TypeScript run locally; no code or input is sent to a remote compiler.'},
+        'programs':{'hero_title':'IT Club Code Lab','hero_summary':'Practice programming in a browser-local workspace. Python, JavaScript, SQL, and HTML run in the browser; 14 other languages use isolated local Docker containers, never a remote compiler.'},
         'community':{'hero_title':'Developer Community','hero_summary':'Connect, learn, and build with the student developer community at CCRC IT Club.'},
         'gallery':{'hero_title':'Club Gallery','hero_summary':'Moments from our events, workshops, and community.'},
     },
@@ -1439,6 +2137,7 @@ SITE_CONTENT_DEFAULTS={
             {'label':'Our Team','href':'team.html','visible':True},
             {'label':'Join Club','href':'join.html','visible':True},
             {'label':'Gallery','href':'gallery.html','visible':True},
+            {'label':'Privacy','href':'privacy.html','visible':True},
         ],
     },
     'announcements':[],
@@ -1447,7 +2146,7 @@ SITE_CONTENT_DEFAULTS={
 def validate_site_href(value):
     if not isinstance(value,str) or len(value)>2048 or any(ord(char)<32 for char in value): raise HTTPException(422,'Website links must be short, safe URLs.')
     value=value.strip()
-    if re.fullmatch(r'/?(?:index|events|programs|team|results|join|community|gallery)\.html(?:#[A-Za-z0-9_-]+)?',value) or re.fullmatch(r'#[A-Za-z0-9_-]+',value): return value
+    if re.fullmatch(r'/?(?:index|events|programs|team|results|join|community|gallery|privacy)\.html(?:#[A-Za-z0-9_-]+)?',value) or re.fullmatch(r'#[A-Za-z0-9_-]+',value): return value
     try: parsed=urlsplit(value); parsed.port
     except ValueError: raise HTTPException(422,'Website links must be safe HTTPS or internal page URLs.')
     if parsed.scheme=='https' and parsed.hostname and not parsed.username and not parsed.password and not parsed.fragment.startswith('javascript:'): return value
@@ -1485,6 +2184,12 @@ def ensure_gallery_site_links(content):
         links.append({'label':'Gallery','href':'gallery.html','visible':True})
     else:
         footer_link.update(label='Gallery',href='gallery.html',visible=True)
+    privacy_link=next((item for item in links if isinstance(item,dict) and item.get('href') in {'privacy.html','/privacy.html'}),None)
+    if privacy_link is None:
+        if len(links)>=80: links.pop()
+        links.append({'label':'Privacy','href':'privacy.html','visible':True})
+    else:
+        privacy_link.update(label='Privacy',href='privacy.html',visible=True)
     return content
 
 def validate_site_content(payload):
@@ -1524,9 +2229,16 @@ def validate_site_content(payload):
     return ensure_gallery_site_links(validated)
 
 def site_content_values(settings):
-    if not settings or not isinstance(settings.site_content,dict): return copy.deepcopy(SITE_CONTENT_DEFAULTS)
-    try: return validate_site_content(settings.site_content)
-    except HTTPException: return copy.deepcopy(SITE_CONTENT_DEFAULTS)
+    if not settings or not isinstance(settings.site_content,dict): content=copy.deepcopy(SITE_CONTENT_DEFAULTS)
+    else:
+        try: content=validate_site_content(settings.site_content)
+        except HTTPException: content=copy.deepcopy(SITE_CONTENT_DEFAULTS)
+    results=content.get('pages',{}).get('results',{})
+    if results.get('hero_summary')=='Search your full name to see your official IT Club selection result.':
+        results['hero_summary']=SITE_CONTENT_DEFAULTS['pages']['results']['hero_summary']
+    if results.get('check_copy')=='Enter the full name you used on your membership application.':
+        results['check_copy']=SITE_CONTENT_DEFAULTS['pages']['results']['check_copy']
+    return content
 
 def content_version_snapshot(item_type,item):
     if item_type=='site-settings': return {'site_content':item.site_content if isinstance(item.site_content,dict) else copy.deepcopy(SITE_CONTENT_DEFAULTS)}
@@ -1629,8 +2341,50 @@ def public_site_settings_values(settings):
         if safe_value: result[key]=safe_value
     return result
 
-def create_public(kind,body,s,registration_guard=None):
+def require_submission_consent(body):
+    if body.consent is not True: raise HTTPException(422,'Consent to the privacy notice is required.')
+
+def submitted_payload(body):
+    require_submission_consent(body)
     data=clean_payload(body.data)
+    data['_privacy_consent']={'notice_version':PRIVACY_NOTICE_VERSION,'accepted_at':datetime.now(timezone.utc).isoformat()}
+    return data
+
+def idempotency_scope(user=None):
+    if user is None:
+        return 'anonymous'
+    if user.account_id is not None:
+        return f'account:{user.account_id}'
+    username_digest=hmac.new(SECRET.encode('utf-8'),user.username.casefold().encode('utf-8'),hashlib.sha256).hexdigest()
+    return f'privileged:{username_digest}'
+
+def begin_create_idempotency(request,s,operation,payload,user=None):
+    return begin_idempotency(s,request,operation,idempotency_scope(user),payload,SECRET)
+
+def resolve_idempotent_record(s,entry,response,result_type,kind=None):
+    reference=replay_idempotency_result(entry,response,result_type)
+    try:
+        record=s.get(Record,int(reference))
+    except (TypeError,ValueError):
+        record=None
+    if not record or record.deleted_at is not None or (kind is not None and record.kind!=kind):
+        raise HTTPException(410,'The original create result is no longer available.')
+    return record
+
+def resolve_idempotent_public_submission(s,entry,response):
+    reference=replay_idempotency_result(entry,response,'public_submission')
+    try:
+        record=s.get(Record,int(reference))
+    except (TypeError,ValueError):
+        record=None
+    if not record: raise HTTPException(410,'The original submission result is no longer available.')
+    return public_submission_result(record.public_id)
+
+def public_submission_result(public_id):
+    return {'id':public_id,'status':'new','message':'Received successfully. Keep your reference ID.'}
+
+def create_public(kind,body,s,registration_guard=None,idempotency_entry=None):
+    data=submitted_payload(body)
     # Apply conservative text bounds before persistence.
     for k,v in data.items():
         if isinstance(v,str) and len(v)>5000: raise HTTPException(422,'A submitted field is too long.')
@@ -1640,15 +2394,18 @@ def create_public(kind,body,s,registration_guard=None):
     s.add(rec)
     if registration_guard:
         s.add(RegistrationEmailGuard(email_normalized=registration_guard[0],event_public_id=registration_guard[1]))
-    try: s.commit()
+    try:
+        s.flush()
+        mark_idempotency_result(idempotency_entry,'public_submission',rec.id,200)
+        s.commit()
     except IntegrityError:
         s.rollback()
         if registration_guard: raise HTTPException(409,'This email is already registered for this event.')
         raise
     s.refresh(rec)
-    return {'id':rec.public_id,'status':rec.status,'message':'Received successfully. Keep your reference ID.'}
-def create_membership_public(body,s):
-    data=clean_payload(body.data)
+    return public_submission_result(rec.public_id)
+def create_membership_public(body,s,idempotency_entry=None):
+    data=submitted_payload(body)
     for value in data.values():
         if isinstance(value,str) and len(value)>5000: raise HTTPException(422,'A submitted field is too long.')
     email=str(body.email).strip().casefold()
@@ -1656,14 +2413,16 @@ def create_membership_public(body,s):
     if len(name)<2: raise HTTPException(422,'Name must contain at least two characters.')
     record=Record(kind='membership',name=name,email=email,payload=data,status='new')
     try:
-        s.add(MembershipEmailGuard(email_normalized=email))
+        s.add(MembershipEmailGuard(email_normalized=email_lookup_value(email)))
         s.add(record)
+        s.flush()
+        mark_idempotency_result(idempotency_entry,'public_submission',record.id,200)
         s.commit()
     except IntegrityError:
         s.rollback()
         raise HTTPException(409,'An application has already been submitted for this email address.')
     s.refresh(record)
-    return {'id':record.public_id,'status':record.status,'message':'Received successfully. Keep your reference ID.'}
+    return public_submission_result(record.public_id)
 def validate_academic_details(data):
     for key in ('class','section','stream'):
         value=data.get(key)
@@ -1708,33 +2467,25 @@ def validate_contact_details(data):
         raise HTTPException(422,'Message is required and must be 5000 characters or fewer.')
 
 @app.post('/api/public/memberships',dependencies=[public_form_rate_limit])
-def membership(body:Submission,request:Request,s:Session=Depends(db)):
+def membership(body:Submission,request:Request,response:Response,s:Session=Depends(db)):
     verify_request_origin(request)
+    require_submission_consent(body)
     reject_honeypot(body)
+    body.data=validate_submission_data('membership',body.data)
     validate_academic_details(body.data)
     validate_membership_details(body.data)
-    return create_membership_public(body,s)
+    payload={'name':body.name.strip(),'email':str(body.email).strip().casefold(),'consent':body.consent,'data':body.data}
+    entry,replay=begin_create_idempotency(request,s,'public:membership',payload)
+    if replay: return resolve_idempotent_public_submission(s,entry,response)
+    return create_membership_public(body,s,entry)
 
 @app.post('/api/public/selection-check',dependencies=[selection_check_rate_limit])
 def selection_check(body:SelectionCheck,s:Session=Depends(db)):
     record=s.scalar(select(Record).where(Record.kind=='membership',Record.public_id==body.reference.upper(),Record.deleted_at.is_(None)))
     if not record:
+        audit(s,'anonymous','selection_check','membership','not_found',role='anonymous',page='/results',result='failure')
         return {'result':'not_found','message':'No matching application was found. Check your reference or contact the IT Club team.'}
-    if record.status in {'approved','selected'}:
-        return {'result':'selected','message':'You are selected for the IT Club. Congratulations!'}
-    if record.status in {'rejected','not_selected'}:
-        return {'result':'not_selected','message':'You are not selected for the IT Club at this time.'}
-    return {'result':'pending','message':'Your selection result has not been published yet. Please check back later.'}
-
-@app.post('/api/public/selection-check-by-name',dependencies=[selection_check_rate_limit])
-def selection_check_by_name(body:SelectionNameCheck,s:Session=Depends(db)):
-    name=body.name.strip()
-    if len(name)<2: raise HTTPException(422,'Enter your full name.')
-    records=s.scalars(select(Record).where(Record.kind=='membership',func.lower(func.trim(Record.name))==name.casefold(),Record.deleted_at.is_(None)).limit(2)).all()
-    if len(records)>1: raise HTTPException(409,'More than one application matches that name. Please contact the IT Club team to verify your result.')
-    if not records:
-        return {'result':'not_found','message':'No matching application was found. Check the spelling or contact the IT Club team.'}
-    record=records[0]
+    audit(s,'anonymous','selection_check','membership',record.public_id,role='anonymous',page='/results')
     if record.status in {'approved','selected'}:
         return {'result':'selected','message':'You are selected for the IT Club. Congratulations!'}
     if record.status in {'rejected','not_selected'}:
@@ -1742,34 +2493,49 @@ def selection_check_by_name(body:SelectionNameCheck,s:Session=Depends(db)):
     return {'result':'pending','message':'Your selection result has not been published yet. Please check back later.'}
 
 @app.post('/api/public/registrations',dependencies=[public_form_rate_limit])
-def registration(body:Submission,request:Request,s:Session=Depends(db)):
+def registration(body:Submission,request:Request,response:Response,s:Session=Depends(db)):
     verify_request_origin(request)
+    require_submission_consent(body)
     reject_honeypot(body)
+    body.data=validate_submission_data('registration',body.data)
     validate_academic_details(body.data)
     event_id=body.data.get('event_id')
     if not isinstance(event_id,str) or not event_id.strip(): raise HTTPException(422,'Event ID is required')
     event_id=event_id.strip().upper()
+    body.data={**body.data,'event_id':event_id}
+    body.data.pop('event',None)
+    payload={'name':body.name.strip(),'email':str(body.email).strip().casefold(),'consent':body.consent,'data':body.data}
+    entry,replay=begin_create_idempotency(request,s,'public:registration',payload)
+    if replay: return resolve_idempotent_public_submission(s,entry,response)
     event=s.scalar(select(Record).where(Record.kind=='event',Record.public_id==event_id,Record.deleted_at.is_(None)))
     if not event: raise HTTPException(404,'Event not found')
     event_data=event.payload if isinstance(event.payload,dict) else {}
     if event.status!='published' or event_data.get('registration_open') is not True:
         raise HTTPException(409,'This event is not open for registration')
     normalized_email=str(body.email).strip().casefold()
-    existing=s.scalars(select(Record).where(Record.kind=='registration',Record.deleted_at.is_(None),func.lower(Record.email)==normalized_email)).all()
-    for record in existing:
-        previous_data=record.payload if isinstance(record.payload,dict) else {}
-        previous_event_id=previous_data.get('event_id')
-        if previous_event_id==event.public_id or (not previous_event_id and previous_data.get('event')==event.name):
-            raise HTTPException(409,'This email is already registered for this event')
+    guard_email=email_lookup_value(normalized_email)
+    if s.get(RegistrationEmailGuard,{'email_normalized':guard_email,'event_public_id':event.public_id}):
+        raise HTTPException(409,'This email is already registered for this event')
+    if not PII_FIELD_ENCRYPTION_ENABLED:
+        existing=s.scalars(select(Record).where(Record.kind=='registration',Record.deleted_at.is_(None),func.lower(Record.email)==normalized_email)).all()
+        for record in existing:
+            previous_data=record.payload if isinstance(record.payload,dict) else {}
+            previous_event_id=previous_data.get('event_id')
+            if previous_event_id==event.public_id or (not previous_event_id and previous_data.get('event')==event.name):
+                raise HTTPException(409,'This email is already registered for this event')
     body.data={**body.data,'event_id':event.public_id}
-    body.data.pop('event',None)
-    return create_public('registration',body,s,registration_guard=(normalized_email,event.public_id))
+    return create_public('registration',body,s,registration_guard=(guard_email,event.public_id),idempotency_entry=entry)
 @app.post('/api/public/contacts',dependencies=[public_form_rate_limit])
-def contact(body:Submission,request:Request,s:Session=Depends(db)):
+def contact(body:Submission,request:Request,response:Response,s:Session=Depends(db)):
     verify_request_origin(request)
+    require_submission_consent(body)
     reject_honeypot(body)
+    body.data=validate_submission_data('contact',body.data)
     validate_contact_details(body.data)
-    return create_public('contact',body,s)
+    payload={'name':body.name.strip(),'email':str(body.email).strip().casefold(),'consent':body.consent,'data':body.data}
+    entry,replay=begin_create_idempotency(request,s,'public:contact',payload)
+    if replay: return resolve_idempotent_public_submission(s,entry,response)
+    return create_public('contact',body,s,idempotency_entry=entry)
 @app.get('/api/public/site-settings')
 def public_site_settings(response:Response,s:Session=Depends(db)):
     response.headers['Cache-Control']='no-store'
@@ -1788,7 +2554,8 @@ def public_site_content(response:Response,s:Session=Depends(db)):
     public_cache_set(PUBLIC_SITE_CONTENT_CACHE_KEY,content,PUBLIC_SITE_SETTINGS_CACHE_TTL_SECONDS)
     return content
 @app.get('/api/public/content/{slug}')
-def public_content(slug:str,s:Session=Depends(db)):
+def public_content(slug:str,response:Response,s:Session=Depends(db)):
+    response.headers['Cache-Control']='public, max-age=30, stale-while-revalidate=60'
     cache_key=public_content_cache_key(slug)
     cached=public_cache_get(cache_key)
     if cached is not None: return cached
@@ -1804,7 +2571,8 @@ def public_content(slug:str,s:Session=Depends(db)):
     return values
 
 @app.get('/api/public/events')
-def public_events(limit:int=Query(default=12,ge=1,le=50),s:Session=Depends(db)):
+def public_events(response:Response,limit:int=Query(default=12,ge=1,le=50),s:Session=Depends(db)):
+    response.headers['Cache-Control']='public, max-age=30, stale-while-revalidate=60'
     cache_key=f'{PUBLIC_CACHE_PREFIX}:events:{limit}'
     cached=public_cache_get(cache_key)
     if cached is not None: return cached
@@ -1843,7 +2611,8 @@ def public_collection(kind,limit,s):
     return items[:limit]
 
 @app.get('/api/public/team')
-def public_team(limit:int=Query(default=50,ge=1,le=100),s:Session=Depends(db)):
+def public_team(response:Response,limit:int=Query(default=50,ge=1,le=100),s:Session=Depends(db)):
+    response.headers['Cache-Control']='public, max-age=30, stale-while-revalidate=60'
     return public_collection('team',limit,s)
 
 @app.get('/api/super-admin/site-settings')
@@ -1986,6 +2755,7 @@ def overview(user:Principal=Depends(current_admin),s:Session=Depends(db)):
         grouped_counts=s.execute(select(Record.kind,func.count()).where(Record.kind.in_(visible_kinds),Record.deleted_at.is_(None)).group_by(Record.kind)).all()
         counts.update({kind:count for kind,count in grouped_counts})
     latest=s.scalars(select(Record).where(Record.kind.in_(visible_kinds),Record.deleted_at.is_(None)).order_by(Record.created_at.desc()).limit(8)).all() if visible_kinds else []
+    audit(s,audit_actor(user.account_id),'read','admin_overview',','.join(visible_kinds),role=user.role,page='/admin')
     return {'counts':counts,'recent':[serialize(r) for r in latest]}
 def serialize(r): return {'id':r.id,'reference':r.public_id,'kind':r.kind,'status':r.status,'name':r.name,'email':r.email,'data':r.payload,'created_at':r.created_at.isoformat()}
 @app.get('/api/admin/records/{kind}')
@@ -1998,6 +2768,15 @@ def list_records(kind:str,page:int=Query(default=1,ge=1,le=100000),page_size:int
         if status not in RECORD_STATUS_ALLOWLISTS[kind]: raise HTTPException(422,'Invalid status filter for this resource')
         filters.append(Record.status==status)
     normalized_search=(search or '').strip().casefold()
+    if normalized_search and PII_FIELD_ENCRYPTION_ENABLED and kind in PRIVATE_RECORD_KINDS:
+        candidates=s.scalars(select(Record).where(*filters).order_by(Record.created_at.desc(),Record.id.desc()).limit(5001)).all()
+        if len(candidates)>5000: raise HTTPException(503,'Encrypted record search is temporarily limited; use a narrower status filter.')
+        matches=[record for record in candidates if normalized_search in record.name.casefold()
+                 or normalized_search in record.email.casefold() or normalized_search in record.public_id.casefold()]
+        total=len(matches)
+        rows=matches[(page-1)*page_size:page*page_size]
+        audit(s,audit_actor(user.account_id),'read',kind,'search',role=user.role,page='/admin/records')
+        return {'items':[serialize(record) for record in rows],'total':total,'page':page,'page_size':page_size}
     if normalized_search:
         escaped_search=normalized_search.replace('\\','\\\\').replace('%','\\%').replace('_','\\_')
         pattern=f'%{escaped_search}%'
@@ -2008,9 +2787,10 @@ def list_records(kind:str,page:int=Query(default=1,ge=1,le=100000),page_size:int
         ))
     total=s.scalar(select(func.count()).select_from(Record).where(*filters)) or 0
     rows=s.scalars(select(Record).where(*filters).order_by(Record.created_at.desc(),Record.id.desc()).offset((page-1)*page_size).limit(page_size)).all()
+    audit(s,audit_actor(user.account_id),'read',kind,'records',role=user.role,page='/admin/records')
     return {'items':[serialize(r) for r in rows],'total':total,'page':page,'page_size':page_size}
 @app.post('/api/admin/records/{kind}')
-def add_record(kind:str,body:ContentInput,request:Request,user:Principal=Depends(current_admin),s:Session=Depends(db)):
+def add_record(kind:str,body:ContentInput,request:Request,response:Response,user:Principal=Depends(current_admin),s:Session=Depends(db)):
     csrf(request)
     if kind not in {'event','team','content'}: raise HTTPException(403,'This resource cannot be created here')
     require_permission(user,RECORD_CREATE_PERMISSION[kind])
@@ -2019,11 +2799,18 @@ def add_record(kind:str,body:ContentInput,request:Request,user:Principal=Depends
     if status not in allowed_statuses: raise HTTPException(422,'Invalid status for this resource')
     if kind=='content' and status=='published': require_permission(user,'content:publish')
     payload=validate_public_content_data(kind,body.data)
-    r=Record(kind=kind,name=body.title.strip(),payload=payload,status=status); s.add(r); s.flush()
+    title=body.title.strip()
+    entry,replay=begin_create_idempotency(request,s,f'admin:record:{kind}:create',{'title':title,'status':status,'data':payload},user)
+    if replay:
+        record=resolve_idempotent_record(s,entry,response,'record',kind)
+        return serialize(record)
+    r=Record(kind=kind,name=title,payload=payload,status=status); s.add(r); s.flush()
     record_content_version(s,'record',r.public_id,content_version_snapshot('record',r),audit_actor(user.account_id))
+    mark_idempotency_result(entry,'record',r.id,200)
+    audit(s,audit_actor(user.account_id),'create',kind,r.public_id,commit=False)
     s.commit(); s.refresh(r)
     invalidate_public_record_cache(kind,r.payload.get('slug') if isinstance(r.payload,dict) else None)
-    audit(s,audit_actor(user.account_id),'create',kind,r.public_id); return serialize(r)
+    return serialize(r)
 @app.patch('/api/admin/records/{record_id}')
 def update_record(record_id:int,body:UpdateRecord,request:Request,user:Principal=Depends(current_admin),s:Session=Depends(db)):
     csrf(request); r=s.get(Record,record_id)
@@ -2040,7 +2827,7 @@ def update_record(record_id:int,body:UpdateRecord,request:Request,user:Principal
     if body.name is not None:
         r.name=body.name.strip()
     if body.data is not None:
-        updated_payload=validate_public_content_data(r.kind,body.data) if r.kind in {'event','team','content'} else clean_payload(body.data)
+        updated_payload=validate_public_content_data(r.kind,body.data) if r.kind in RECORD_DATA_FIELDS else validate_submission_data(r.kind,body.data,allow_internal=True)
         if r.kind=='registration':
             previous_payload=r.payload if isinstance(r.payload,dict) else {}
             if updated_payload.get('event_id')!=previous_payload.get('event_id'):
@@ -2066,12 +2853,14 @@ def delete_record(record_id:int,request:Request,user:Principal=Depends(current_a
         event_public_id=r.payload.get('event_id')
         email_normalized=(r.email or '').strip().casefold()
         if isinstance(event_public_id,str) and event_public_id:
+            email_key=email_lookup_value(email_normalized)
+            email_filter=Record.email_lookup_hmac==email_key if PII_FIELD_ENCRYPTION_ENABLED else func.lower(Record.email)==email_normalized
             remaining=s.scalar(select(func.count()).select_from(Record).where(
-                Record.kind=='registration',Record.id!=r.id,Record.deleted_at.is_(None),func.lower(Record.email)==email_normalized,
+                Record.kind=='registration',Record.id!=r.id,Record.deleted_at.is_(None),email_filter,
                 Record.payload['event_id'].as_string()==event_public_id,
             )) or 0
             if not remaining:
-                guard=s.get(RegistrationEmailGuard,{'email_normalized':email_normalized,'event_public_id':event_public_id})
+                guard=s.get(RegistrationEmailGuard,{'email_normalized':email_key,'event_public_id':event_public_id})
                 if guard: s.delete(guard)
     actor=audit_actor(user.account_id)
     now=datetime.now(timezone.utc)
@@ -2085,14 +2874,48 @@ def delete_record(record_id:int,request:Request,user:Principal=Depends(current_a
 @app.get('/api/admin/audit')
 def audit_logs(user:Principal=Depends(current_admin),s:Session=Depends(db)):
     ensure_super_admin(user)
+    audit(s,audit_actor(user.account_id),'read','audit_log','recent',role=user.role,page='/admin/audit')
     return [serialize_audit(a) for a in s.scalars(select(Audit).order_by(Audit.created_at.desc()).limit(300)).all()]
+def export_response(kind,user,s):
+    rows=s.scalars(select(Record).where(Record.kind==kind,Record.deleted_at.is_(None)).order_by(Record.created_at.desc())).all()
+    out=io.StringIO(); writer=csv.writer(out); writer.writerow(['reference','kind','status','name','email','created_at','data'])
+    for record in rows:
+        writer.writerow([csv_safe(value) for value in [record.public_id,record.kind,record.status,record.name,record.email,record.created_at.isoformat(),str(record.payload)]])
+    audit(s,audit_actor(user.account_id),'export',kind,'records',role=user.role,page='/admin/records')
+    return StreamingResponse(iter([out.getvalue()]),media_type='text/csv',headers={'Content-Disposition':f'attachment; filename={kind}.csv','Cache-Control':'private, no-store','X-Content-Type-Options':'nosniff'})
+def issue_private_download_token(kind,user,request):
+    token=export_signer.dumps({'purpose':'export','kind':kind,'account_id':user.account_id,'username':user.username,
+                               'session':hashlib.sha256(request.cookies.get('itclub_admin','').encode()).hexdigest()})
+    return token
+def verify_private_download_token(token,purpose,user,request):
+    try: claims=export_signer.loads(token,max_age=PRIVATE_DOWNLOAD_URL_TTL_SECONDS)
+    except SignatureExpired: raise HTTPException(410,'Download link expired.')
+    except BadSignature: raise HTTPException(404,'Download link not found.')
+    current_session=hashlib.sha256(request.cookies.get('itclub_admin','').encode()).hexdigest()
+    valid=(claims.get('purpose')==purpose and claims.get('account_id')==user.account_id
+           and claims.get('username')==user.username and hmac.compare_digest(str(claims.get('session','')),current_session))
+    if not valid: raise HTTPException(404,'Download link not found.')
+    return claims
+@app.post('/api/admin/export/{kind}/signed-link')
+def issue_export_link(kind:str,request:Request,user:Principal=Depends(current_admin),s:Session=Depends(db)):
+    csrf(request)
+    if kind not in MANAGED_RECORD_KINDS: raise HTTPException(404,'Unknown resource')
+    require_permission(user,RECORD_READ_PERMISSION[kind])
+    token=issue_private_download_token(kind,user,request)
+    audit(s,audit_actor(user.account_id),'issue','signed_export',kind,role=user.role,page='/admin/records')
+    return {'url':f'/api/admin/export/download/{quote(token,safe="")}', 'expires_in':PRIVATE_DOWNLOAD_URL_TTL_SECONDS}
+@app.get('/api/admin/export/download/{token}')
+def download_signed_export(token:str,request:Request,user:Principal=Depends(current_admin),s:Session=Depends(db)):
+    claims=verify_private_download_token(token,'export',user,request)
+    kind=claims.get('kind')
+    if kind not in MANAGED_RECORD_KINDS: raise HTTPException(404,'Download link not found.')
+    require_permission(user,RECORD_READ_PERMISSION[kind])
+    return export_response(kind,user,s)
 @app.get('/api/admin/export/{kind}')
 def export(kind:str,user:Principal=Depends(current_admin),s:Session=Depends(db)):
     if kind not in MANAGED_RECORD_KINDS: raise HTTPException(404,'Unknown resource')
     require_permission(user,RECORD_READ_PERMISSION[kind])
-    rows=s.scalars(select(Record).where(Record.kind==kind,Record.deleted_at.is_(None)).order_by(Record.created_at.desc())).all(); out=io.StringIO(); w=csv.writer(out); w.writerow(['reference','kind','status','name','email','created_at','data'])
-    for r in rows: w.writerow([csv_safe(value) for value in [r.public_id,r.kind,r.status,r.name,r.email,r.created_at.isoformat(),str(r.payload)]])
-    return StreamingResponse(iter([out.getvalue()]),media_type='text/csv',headers={'Content-Disposition':f'attachment; filename={kind}.csv'})
+    return export_response(kind,user,s)
 
 def csv_safe(value):
     text=str(value)
@@ -2239,17 +3062,42 @@ def list_media(user:Principal=Depends(current_admin)):
 @app.get('/api/admin/media/{filename}')
 def download_media(filename:str,user:Principal=Depends(current_admin),s:Session=Depends(db)):
     require_permission(user,'media:read')
+    match,path=private_media_path(filename)
+    audit(s,audit_actor(user.account_id),'download','media',filename)
+    return FileResponse(path,media_type={'png':'image/png','jpg':'image/jpeg','webp':'image/webp'}[match.group(2)],filename=filename,
+                        headers={'Cache-Control':'private, no-store','X-Content-Type-Options':'nosniff'})
+
+def private_media_path(filename):
     media_types={'png':'image/png','jpg':'image/jpeg','webp':'image/webp'}
     match=re.fullmatch(r'([0-9a-f]{32})\.(png|jpg|webp)',filename)
     if not match: raise HTTPException(404,'Media not found')
     root=media_root(); path=os.path.realpath(os.path.join(root,filename))
     if os.path.dirname(path)!=root or not os.path.isfile(path): raise HTTPException(404,'Media not found')
-    audit(s,audit_actor(user.account_id),'download','media',filename)
-    return FileResponse(path,media_type=media_types[match.group(2)],filename=filename,
-                        headers={'Cache-Control':'private, no-store','X-Content-Type-Options':'nosniff'})
+    return match,path
+
+@app.post('/api/admin/media/{filename}/signed-link')
+def issue_media_download_link(filename:str,request:Request,user:Principal=Depends(current_admin),s:Session=Depends(db)):
+    require_permission(user,'media:read')
+    csrf(request)
+    private_media_path(filename)
+    claims={'purpose':'media','filename':filename,'account_id':user.account_id,'username':user.username,
+            'session':hashlib.sha256(request.cookies.get('itclub_admin','').encode()).hexdigest()}
+    token=export_signer.dumps(claims)
+    audit(s,audit_actor(user.account_id),'issue','signed_media',filename,role=user.role,page='/admin/media')
+    return {'url':f'/api/admin/media/download/{quote(token,safe="")}', 'expires_in':PRIVATE_DOWNLOAD_URL_TTL_SECONDS}
+
+@app.get('/api/admin/media/download/{token}')
+def download_signed_media(token:str,request:Request,user:Principal=Depends(current_admin),s:Session=Depends(db)):
+    require_permission(user,'media:read')
+    claims=verify_private_download_token(token,'media',user,request)
+    filename=claims.get('filename')
+    match,path=private_media_path(filename if isinstance(filename,str) else '')
+    audit(s,audit_actor(user.account_id),'download','media',filename,role=user.role,page='/admin/media')
+    return FileResponse(path,media_type={'png':'image/png','jpg':'image/jpeg','webp':'image/webp'}[match.group(2)],
+                        filename=filename,headers={'Cache-Control':'private, no-store','X-Content-Type-Options':'nosniff'})
 
 @app.post('/api/admin/media')
-def upload_media(request:Request,file:UploadFile=File(...),user:Principal=Depends(current_admin),s:Session=Depends(db)):
+def upload_media(request:Request,response:Response,file:UploadFile=File(...),user:Principal=Depends(current_admin),s:Session=Depends(db)):
     require_permission(user,'media:upload')
     csrf(request); allowed={'image/png':'png','image/jpeg':'jpg','image/webp':'webp'}
     if file.content_type not in allowed: raise HTTPException(415,'Only PNG, JPEG and WebP images are allowed')
@@ -2261,12 +3109,34 @@ def upload_media(request:Request,file:UploadFile=File(...),user:Principal=Depend
     if extension not in expected_extensions[file.content_type]: raise HTTPException(415,'File extension does not match the declared image type')
     data=file.file.read(MAX_MEDIA_UPLOAD_BYTES+1)
     if len(data)>MAX_MEDIA_UPLOAD_BYTES: raise HTTPException(413,'Maximum upload size is 5 MB')
+    idempotency_payload={'sha256':hashlib.sha256(data).hexdigest(),'media_type':file.content_type,'extension':extension}
+    entry,replay=begin_create_idempotency(request,s,'admin:media:create',idempotency_payload,user)
+    if replay:
+        filename=replay_idempotency_result(entry,response,'media_file')
+        match,path=private_media_path(filename)
+        if not match or not os.path.isfile(path): raise HTTPException(410,'The original media upload is no longer available.')
+        return {'filename':filename,'stored':True,'note':'Image metadata is removed during normalization; do not execute uploaded files.'}
+    scan_uploaded_content(data,MAX_MEDIA_UPLOAD_BYTES)
     if not valid_image_content(file.content_type,data): raise HTTPException(415,'Uploaded file is not a complete, valid image of the declared type')
-    # Store files outside executable source tree; configure MEDIA_DIR to a persistent private volume.
-    root=media_root(); os.makedirs(root,mode=0o750,exist_ok=True); name=uuid4().hex+'.'+allowed[file.content_type]
+    try:
+        with GALLERY_IMAGE_PROCESS_SLOTS:
+            normalized,_,_,_=process_gallery_image(data)
+    except GalleryImageError as error:
+        raise HTTPException(415,str(error))
+    # Store normalized WebP files outside the executable source tree.
+    root=media_root(); os.makedirs(root,mode=0o750,exist_ok=True); name=uuid4().hex+'.webp'
     path=os.path.join(root,name)
-    with open(path,'xb') as f: f.write(data)
-    audit(s,audit_actor(user.account_id),'upload','media',name); return {'filename':name,'stored':True,'note':'Serve uploads through an authenticated/static media service; do not execute uploaded files.'}
+    try:
+        with open(path,'xb') as f: f.write(normalized)
+        mark_idempotency_result(entry,'media_file',name,200)
+        audit(s,audit_actor(user.account_id),'upload','media',name,role=user.role,page='/admin/media',commit=False)
+        s.commit()
+    except Exception:
+        s.rollback()
+        try: os.remove(path)
+        except FileNotFoundError: pass
+        raise HTTPException(500,'Media storage is temporarily unavailable.') from None
+    return {'filename':name,'stored':True,'note':'Image metadata is removed during normalization; do not execute uploaded files.'}
 
 @app.delete('/api/admin/media/{filename}')
 def delete_media(filename:str,request:Request,user:Principal=Depends(current_admin),s:Session=Depends(db)):
@@ -2322,7 +3192,9 @@ def gallery_photo_payload(photo,album,public=True):
         'width':photo.width,'height':photo.height,'src':f'{prefix}/{photo.id}/image',
         'thumbnail':f'{prefix}/{photo.id}/thumbnail','published':photo.published,
     }
-    if not public: result['photo_date']=photo.photo_date.isoformat() if photo.photo_date else ''
+    if not public:
+        result['photo_date']=photo.photo_date.isoformat() if photo.photo_date else ''
+        result['sort_order']=photo.sort_order
     return result
 
 def gallery_album_payload(s,album,public=False):
@@ -2363,7 +3235,7 @@ def gallery_slug(title,s):
 
 @app.get('/api/public/gallery/albums')
 def public_gallery_albums(response:Response,s:Session=Depends(db)):
-    response.headers['Cache-Control']='no-store'
+    response.headers['Cache-Control']='public, max-age=30, stale-while-revalidate=60'
     albums=s.scalars(select(GalleryAlbum).where(GalleryAlbum.published.is_(True),GalleryAlbum.deleted_at.is_(None))
                      .order_by(GalleryAlbum.sort_order,GalleryAlbum.album_date.desc(),GalleryAlbum.id.desc()).limit(500)).all()
     return [gallery_album_payload(s,album,public=True) for album in albums]
@@ -2372,7 +3244,7 @@ def public_gallery_albums(response:Response,s:Session=Depends(db)):
 def public_gallery_photos(response:Response,page:int=Query(default=1,ge=1,le=100000),page_size:int=Query(default=24,ge=1,le=60),
                          album_id:Optional[int]=Query(default=None,ge=1),search:Optional[str]=Query(default=None,max_length=120),
                          s:Session=Depends(db)):
-    response.headers['Cache-Control']='no-store'
+    response.headers['Cache-Control']='public, max-age=30, stale-while-revalidate=60'
     filters=[GalleryPhoto.published.is_(True),GalleryPhoto.deleted_at.is_(None),GalleryAlbum.published.is_(True),GalleryAlbum.deleted_at.is_(None)]
     if album_id is not None: filters.append(GalleryPhoto.album_id==album_id)
     term=(search or '').strip().casefold()
@@ -2409,14 +3281,25 @@ def admin_gallery_albums(user:Principal=Depends(current_admin),s:Session=Depends
     return [gallery_album_payload(s,album) for album in albums]
 
 @app.post('/api/admin/gallery/albums',status_code=201)
-def create_gallery_album(body:GalleryAlbumCreate,request:Request,user:Principal=Depends(current_admin),s:Session=Depends(db)):
+def create_gallery_album(body:GalleryAlbumCreate,request:Request,response:Response,user:Principal=Depends(current_admin),s:Session=Depends(db)):
     require_permission(user,'gallery:edit'); csrf(request)
     title=gallery_text(body.title,160,'Album title')
     if not title: raise HTTPException(422,'Album title is required.')
+    description=gallery_text(body.description,2000,'Description',allow_newlines=True)
+    idempotency_payload={'title':title,'category':body.category,'description':description,
+                         'album_date':body.album_date.isoformat() if body.album_date else None,'sort_order':body.sort_order}
+    entry,replay=begin_create_idempotency(request,s,'admin:gallery:album:create',idempotency_payload,user)
+    if replay:
+        reference=replay_idempotency_result(entry,response,'gallery_album')
+        try: album=s.get(GalleryAlbum,int(reference))
+        except (TypeError,ValueError): album=None
+        if not album or album.deleted_at is not None: raise HTTPException(410,'The original gallery album result is no longer available.')
+        return gallery_album_payload(s,album)
     album=GalleryAlbum(title=title,slug=gallery_slug(title,s),category=body.category,
-                       description=gallery_text(body.description,2000,'Description',allow_newlines=True),
+                       description=description,
                        album_date=body.album_date,sort_order=body.sort_order,published=False)
     s.add(album); s.flush()
+    mark_idempotency_result(entry,'gallery_album',album.id,201)
     audit(s,audit_actor(user.account_id),'create','gallery_album',album.id,role=user.role,page='/admin/gallery',commit=False)
     s.commit(); s.refresh(album)
     return gallery_album_payload(s,album)
@@ -2455,17 +3338,41 @@ def update_gallery_album(album_id:int,body:GalleryAlbumUpdate,request:Request,us
     return gallery_album_payload(s,album)
 
 @app.get('/api/admin/gallery/albums/{album_id}/photos')
-def admin_gallery_album_photos(album_id:int,user:Principal=Depends(current_admin),s:Session=Depends(db)):
+def admin_gallery_album_photos(album_id:int,page:Optional[int]=Query(default=None,ge=1,le=100000),
+                               page_size:Optional[int]=Query(default=None,ge=1,le=100),
+                               user:Principal=Depends(current_admin),s:Session=Depends(db)):
     require_permission(user,'gallery:read')
     album=s.scalar(select(GalleryAlbum).where(GalleryAlbum.id==album_id,GalleryAlbum.deleted_at.is_(None)))
     if not album: raise HTTPException(404,'Gallery album not found')
-    photos=s.scalars(select(GalleryPhoto).where(GalleryPhoto.album_id==album.id,GalleryPhoto.deleted_at.is_(None))
-                     .order_by(GalleryPhoto.sort_order,GalleryPhoto.id).limit(1000)).all()
-    return [gallery_photo_payload(photo,album,public=False) for photo in photos]
+    filters=(GalleryPhoto.album_id==album.id,GalleryPhoto.deleted_at.is_(None))
+    query=select(GalleryPhoto).where(*filters).order_by(GalleryPhoto.sort_order,GalleryPhoto.id)
+    if page is None and page_size is None:
+        photos=s.scalars(query.limit(1000)).all()
+        return [gallery_photo_payload(photo,album,public=False) for photo in photos]
+    current_page=page or 1
+    current_page_size=page_size or 60
+    total=s.scalar(select(func.count()).select_from(GalleryPhoto).where(*filters)) or 0
+    photos=s.scalars(query.offset((current_page-1)*current_page_size).limit(current_page_size)).all()
+    return {'items':[gallery_photo_payload(photo,album,public=False) for photo in photos],
+            'total':total,'page':current_page,'page_size':current_page_size,'pages':math.ceil(total/current_page_size)}
+
+def resolve_idempotent_gallery_upload(s,entry,response,album):
+    reference=replay_idempotency_result(entry,response,'gallery_upload')
+    try:
+        photo_ids=json.loads(reference)
+    except (TypeError,ValueError):
+        photo_ids=[]
+    if not isinstance(photo_ids,list) or not photo_ids or any(not isinstance(photo_id,int) or isinstance(photo_id,bool) for photo_id in photo_ids):
+        raise HTTPException(410,'The original gallery upload result is no longer available.')
+    photos=s.scalars(select(GalleryPhoto).where(GalleryPhoto.id.in_(photo_ids),GalleryPhoto.album_id==album.id,
+                                               GalleryPhoto.deleted_at.is_(None))).all()
+    photos_by_id={photo.id:photo for photo in photos}
+    if len(photos_by_id)!=len(photo_ids): raise HTTPException(410,'The original gallery upload result is no longer available.')
+    return {'items':[gallery_photo_payload(photos_by_id[photo_id],album,public=False) for photo_id in photo_ids]}
 
 @app.post('/api/admin/gallery/albums/{album_id}/photos',status_code=201,
           dependencies=[rate_limit_dependency('gallery-upload',10,60)])
-def upload_gallery_photos(album_id:int,request:Request,files:list[UploadFile]=File(...),
+def upload_gallery_photos(album_id:int,request:Request,response:Response,files:list[UploadFile]=File(...),
                           user:Principal=Depends(current_admin),s:Session=Depends(db)):
     require_permission(user,'gallery:upload'); csrf(request)
     album=s.scalar(select(GalleryAlbum).where(GalleryAlbum.id==album_id,GalleryAlbum.deleted_at.is_(None)))
@@ -2477,9 +3384,12 @@ def upload_gallery_photos(album_id:int,request:Request,files:list[UploadFile]=Fi
     written=[]
     try:
         processed=[]
+        request_payload=[]
         for file in files:
             data=file.file.read(MAX_GALLERY_UPLOAD_BYTES+1)
             if len(data)>MAX_GALLERY_UPLOAD_BYTES: raise HTTPException(413,'Each image must be smaller than 5 MB.')
+            scan_uploaded_content(data,MAX_GALLERY_UPLOAD_BYTES)
+            request_payload.append({'sha256':hashlib.sha256(data).hexdigest()})
             try:
                 with GALLERY_IMAGE_PROCESS_SLOTS:
                     original,thumbnail,width,height=process_gallery_image(data)
@@ -2491,6 +3401,14 @@ def upload_gallery_photos(album_id:int,request:Request,files:list[UploadFile]=Fi
                     written.append(path)
                     image_file.write(image_data)
             processed.append((original_name,thumbnail_name,width,height))
+        entry,replay=begin_create_idempotency(request,s,'admin:gallery:photos:create',request_payload,user)
+        if replay:
+            result=resolve_idempotent_gallery_upload(s,entry,response,album)
+            for path in written:
+                try: path.unlink(missing_ok=True)
+                except OSError: pass
+            written.clear()
+            return result
         created=[]
         current_order=s.scalar(select(func.max(GalleryPhoto.sort_order)).where(GalleryPhoto.album_id==album.id,GalleryPhoto.deleted_at.is_(None)))
         for index,(original_name,thumbnail_name,width,height) in enumerate(processed):
@@ -2500,6 +3418,7 @@ def upload_gallery_photos(album_id:int,request:Request,files:list[UploadFile]=Fi
         s.flush()
         for photo in created:
             audit(s,audit_actor(user.account_id),'upload','gallery_photo',photo.id,role=user.role,page='/admin/gallery',commit=False)
+        mark_idempotency_result(entry,'gallery_upload',json.dumps([photo.id for photo in created],separators=(',',':')),201)
         s.commit()
         return {'items':[gallery_photo_payload(photo,album,public=False) for photo in created]}
     except Exception:
@@ -2605,6 +3524,22 @@ def page_view_identity(request,s):
     if not account or not account.active or account.deleted_at is not None or account.username!=username: return 'anonymous','anonymous'
     return f'account:{account.id}',account.role
 
+def record_page_view_audit(request):
+    with SessionLocal() as audit_session:
+        try:
+            actor,role=page_view_identity(request,audit_session)
+            audit(audit_session,actor,'page_view','page',request.url.path,role=role,page=request.url.path)
+        except Exception:
+            audit_session.rollback()
+            log_event('page_view_audit_error',logging.ERROR)
+
+def attach_page_view_audit(response,request):
+    previous_background=response.background
+    async def finish_public_page_background():
+        if previous_background is not None: await previous_background()
+        await run_in_threadpool(record_page_view_audit,request)
+    response.background=BackgroundTask(finish_public_page_background)
+
 @app.middleware('http')
 async def request_observability(request:Request,call_next):
     request_id=uuid4().hex
@@ -2627,23 +3562,40 @@ async def request_observability(request:Request,call_next):
         page=request.url.path
         if (request.method=='GET' and response.status_code<400 and content_type.startswith('text/html')
                 and not page.startswith('/api/') and len(page)<=256):
-            with SessionLocal() as audit_session:
-                try:
-                    actor,role=page_view_identity(request,audit_session)
-                    audit(audit_session,actor,'page_view','page',page,role=role,page=page)
-                except Exception:
-                    audit_session.rollback()
-                    log_event('page_view_audit_error',logging.ERROR)
+            attach_page_view_audit(response,request)
         response.headers['X-Request-ID']=request_id
         return response
     finally:
         reset_request_id(token)
 
+COOKIE_AUTH_PATHS=('/api/admin','/api/super-admin','/api/member','/api/auth')
+COOKIE_WRITE_METHODS={'POST','PUT','PATCH','DELETE'}
+INTERNAL_HEALTH_PATHS={'/api/health','/api/health/live','/api/health/ready'}
+
+@app.middleware('http')
+async def request_boundary_policy(request:Request,call_next):
+    if APP_ENV=='production' and request.url.scheme!='https' and request.url.path not in INTERNAL_HEALTH_PATHS:
+        https_origin=next((origin for origin in cors_origins if origin.startswith('https://')),None)
+        if not https_origin:
+            return JSONResponse({'detail':'HTTPS origin is not configured.'},status_code=503)
+        target=https_origin+request.url.path
+        if request.url.query: target+='?'+request.url.query
+        return RedirectResponse(target,status_code=308)
+    path=request.url.path
+    cookie_auth_path=path in COOKIE_AUTH_PATHS or any(path.startswith(prefix+'/') for prefix in COOKIE_AUTH_PATHS)
+    if (cookie_auth_path and request.method in COOKIE_WRITE_METHODS and request.cookies.get('itclub_admin')
+            and path!='/api/auth/login'):
+        try: verify_cookie_csrf(request)
+        except HTTPException as error: return JSONResponse({'detail':error.detail},status_code=error.status_code)
+    return await call_next(request)
+
 @app.middleware('http')
 async def security_headers(request:Request,call_next):
     response=await call_next(request)
     response.headers['X-Content-Type-Options']='nosniff'
-    response.headers['Referrer-Policy']='strict-origin-when-cross-origin'
+    reset_page=request.url.path=='/password-reset.html'
+    response.headers['Referrer-Policy']='no-referrer' if reset_page else 'strict-origin-when-cross-origin'
+    if reset_page: response.headers['Cache-Control']='no-store'
     sandbox_runner=request.url.path=='/code-runner.html'
     monaco_editor=request.url.path=='/programs.html'
     legacy_code_lab=request.url.path in {'/programs.html','/code-runner.html'}
@@ -2655,14 +3607,18 @@ async def security_headers(request:Request,call_next):
         response.headers['Cross-Origin-Embedder-Policy']='require-corp'
     if monaco_editor:
         response.headers['Cross-Origin-Opener-Policy']='same-origin'
-    if request.url.path=='/code-runner.js' or request.url.path.startswith(('/assets/vendor/pyodide/','/assets/vendor/sqljs/')):
+    if request.url.path=='/typescript/5.9.3/typescript.js':
+        response.headers['Access-Control-Allow-Origin']='*'
         response.headers['Cross-Origin-Resource-Policy']='cross-origin'
-    elif request.url.path.startswith('/assets/vendor/typescript/'):
+    elif request.url.path=='/code-runner.js' or request.url.path.startswith(('/assets/vendor/pyodide/','/assets/vendor/sqljs/')):
+        response.headers['Cross-Origin-Resource-Policy']='cross-origin'
+    elif request.url.path.startswith(('/assets/vendor/typescript/',f'/{WEBR_ASSET_PREFIX}',f'/{RUBY_ASSET_PREFIX}',f'/{RUBY_WASI_ASSET_PREFIX}',f'/{WASI_SHIM_ASSET_PREFIX}',f'/{PHP_CLI_WASM_ASSET_PREFIX}')):
         response.headers['Cross-Origin-Resource-Policy']='same-origin'
     content_type=response.headers.get('content-type','')
-    if request.url.path=='/code-lab-worker.js':
+    if request.url.path in {'/code-lab-worker.js',f'/{WEBR_ASSET_PREFIX}dist/webr-worker.js'}:
         response.headers['Content-Security-Policy']=code_lab_worker_content_security_policy(str(request.base_url))
         response.headers['Cross-Origin-Resource-Policy']='same-origin'
+        response.headers['Cross-Origin-Embedder-Policy']='require-corp'
     elif content_type.startswith('text/html'):
         page=public_site_file(request.url.path.rsplit('/',1)[-1]) if admin_preview else public_site_file(request.url.path.lstrip('/') or 'index.html')
         if not page and response.status_code==404: page=public_site_file('404.html')
@@ -2670,15 +3626,66 @@ async def security_headers(request:Request,call_next):
         content=page.read_bytes() if page else getattr(response,'body',None)
         if isinstance(content,bytes):
             websocket_sources=() if sandbox_runner else websocket_sources_for_origin(str(request.base_url),APP_ENV!='production')
-            response.headers['Content-Security-Policy']=legacy_content_security_policy(
-                content,sandbox_runner,websocket_sources,monaco_editor,admin_preview,str(request.base_url).rstrip('/'),admin_gallery
+            policy=legacy_content_security_policy(
+                content,sandbox_runner,websocket_sources,monaco_editor,admin_preview,str(request.base_url).rstrip('/'),admin_gallery,
+                report_uri='/api/security/csp-report',
             )
+            header='Content-Security-Policy-Report-Only' if CSP_MODE=='report-only' else 'Content-Security-Policy'
+            response.headers[header]=policy
     else:
         response.headers['Content-Security-Policy']=api_content_security_policy()
-    if admin_preview or request.url.path in {'/api/admin','/api/member','/api/super-admin','/api/public/selection-check','/api/public/selection-check-by-name'} or request.url.path.startswith(('/api/admin/','/api/auth/','/api/member/','/api/super-admin/')):
+    cache_path=request.url.path
+    private_path=reset_page or cache_path in {'/api','/admin'} or cache_path.startswith(('/api/','/admin/'))
+    if response.status_code<400 and request.method in {'GET','HEAD'} and not private_path and 'cache-control' not in response.headers:
+        if response.headers.get('content-type','').lower().startswith('text/html'):
+            response.headers['Cache-Control']='public, max-age=0, must-revalidate'
+        elif PurePosixPath(cache_path).suffix.lower() in STATIC_ASSET_SUFFIXES:
+            version=request.query_params.get('v','')
+            if re.fullmatch(r'[A-Za-z0-9._-]{1,80}',version):
+                response.headers['Cache-Control']='public, max-age=31536000, immutable'
+            else:
+                response.headers['Cache-Control']='public, max-age=0, must-revalidate'
+    if cache_path.startswith('/api/') and 'cache-control' not in response.headers:
         response.headers['Cache-Control']='private, no-store'
-    if APP_ENV=='production': response.headers['Strict-Transport-Security']='max-age=31536000'
+    if admin_preview or request.url.path in {'/api/admin','/api/member','/api/super-admin','/api/public/selection-check'} or request.url.path.startswith(('/api/admin/','/api/auth/','/api/member/','/api/super-admin/')):
+        response.headers['Cache-Control']='private, no-store'
+    if APP_ENV=='production' and request.url.scheme=='https':
+        response.headers['Strict-Transport-Security']=f'max-age={HSTS_MAX_AGE_SECONDS}'
     return response
+
+@app.post('/api/security/csp-report',include_in_schema=False,dependencies=[csp_report_rate_limit])
+async def receive_csp_report(request:Request):
+    declared_length=request.headers.get('content-length','')
+    if declared_length:
+        try: length=int(declared_length)
+        except ValueError: raise HTTPException(400,'Invalid CSP report.')
+        if length<0 or length>16384: raise HTTPException(413,'CSP report is too large.')
+    raw=await request.body()
+    if len(raw)>16384: raise HTTPException(413,'CSP report is too large.')
+    try: payload=json.loads(raw)
+    except (ValueError,UnicodeDecodeError): raise HTTPException(400,'Invalid CSP report.')
+    if isinstance(payload,list) and payload and isinstance(payload[0],dict):
+        payload=payload[0].get('body',payload[0])
+    report=payload.get('csp-report',payload) if isinstance(payload,dict) else {}
+    if not isinstance(report,dict): report={}
+    directive=report.get('effective-directive') or report.get('violated-directive') or 'unknown'
+    if not isinstance(directive,str): directive='unknown'
+    directive=re.sub(r'[^A-Za-z0-9-]','',directive)[:64] or 'unknown'
+    disposition=report.get('disposition','report')
+    if disposition not in {'report','enforce'}: disposition='report'
+    blocked=report.get('blocked-uri','')
+    blocked_origin='unknown'
+    if isinstance(blocked,str) and blocked:
+        if blocked in {'inline','eval','wasm-eval','self'}:
+            blocked_origin=blocked
+        else:
+            try:
+                parsed=urlsplit(blocked)
+                blocked_origin=re.sub(r'[^A-Za-z0-9.:-]','',parsed.hostname or parsed.scheme or 'unknown')[:253] or 'unknown'
+            except ValueError:
+                blocked_origin='unknown'
+    log_event('csp_violation',logging.WARNING,csp_directive=directive,csp_disposition=disposition,csp_blocked_origin=blocked_origin)
+    return Response(status_code=204,headers={'Cache-Control':'no-store'})
 
 @app.get('/sitemap.xml',include_in_schema=False)
 def public_sitemap(request:Request):
@@ -2690,16 +3697,28 @@ def public_sitemap(request:Request):
             or parsed.path not in ('','/') or parsed.query or parsed.fragment or (APP_ENV=='production' and parsed.scheme!='https')):
         raise HTTPException(500,'PUBLIC_SITE_URL must be an HTTP origin, and HTTPS in production.')
     origin=f'{parsed.scheme}://{parsed.netloc}'
-    paths=('/','/events.html','/programs.html','/team.html','/results.html','/community.html','/join.html','/gallery.html')
+    paths=('/','/events.html','/programs.html','/team.html','/results.html','/community.html','/join.html','/gallery.html','/privacy.html')
     entries=''.join(f'<url><loc>{xml_escape(origin+path)}</loc></url>' for path in paths)
     content=f'<?xml version="1.0" encoding="UTF-8"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">{entries}</urlset>'
     return Response(content,media_type='application/xml',headers={'Cache-Control':'public, max-age=3600'})
+
+@app.get('/monaco/0.58.0/vs/{asset_path:path}',include_in_schema=False)
+def versioned_monaco_asset(asset_path:str):
+    asset=public_site_file(f'{MONACO_ASSET_PREFIX}{asset_path}')
+    if not asset: raise HTTPException(404,'Not Found')
+    return FileResponse(asset)
+
+@app.get('/typescript/5.9.3/typescript.js',include_in_schema=False)
+def pinned_typescript_asset():
+    asset=public_site_file('assets/vendor/typescript/5.9.3/typescript.js')
+    if not asset: raise HTTPException(404,'Not Found')
+    return FileResponse(asset)
 
 @app.get('/{site_path:path}',include_in_schema=False)
 def public_site_route(site_path:str,request:Request):
     if not site_path: site_path='index.html'
     page=public_site_file(site_path)
-    if page: return FileResponse(page)
+    if page: return FileResponse(page,media_type='text/plain' if site_path.lower().endswith('.txt') else None)
 
     relative=PurePosixPath(site_path)
     first=relative.parts[0] if relative.parts else ''

@@ -3,6 +3,8 @@
 !**/.env.example
 !**/.env.production.example
 
+backend/openbao/tls/
+
 .idea/
 __pycache__/
 *.py[cod]
@@ -23,3 +25,13 @@ build/
 *.dump
 itclub-media-*.tar.gz
 itclub-media-*.tar.gz.age
+
+
+node_modules/
+.env
+.env.*
+__pycache__/
+venv/
+dist/
+build/
+.DS_Store

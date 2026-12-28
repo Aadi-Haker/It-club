@@ -4,7 +4,6 @@ import argparse
 import hashlib
 import json
 import os
-import re
 import secrets
 import shutil
 import subprocess
@@ -15,7 +14,7 @@ from pathlib import Path
 
 from sqlalchemy.engine import make_url
 
-from scripts.backup_utils import publish_new_file
+from scripts.backup_utils import is_supported_age_recipient,minimal_process_environment,publish_new_file
 
 
 QUERY_ENVIRONMENT = {
@@ -39,7 +38,7 @@ def connection_environment(database_url, inherited_environment=None):
     if not url.host or not url.database or not url.username:
         raise ValueError('DATABASE_URL must include a host, database, and username.')
 
-    environment = dict(os.environ if inherited_environment is None else inherited_environment)
+    environment = minimal_process_environment(inherited_environment,include_libpq=True)
     environment.update({
         'PGHOST': url.host,
         'PGPORT': str(url.port or 5432),
@@ -76,8 +75,8 @@ def sha256_file(path):
 def create_backup(database_url, output_dir, *, age_recipient=None, runner=None, executable_lookup=None, created_at=None):
     """Dump and verify PostgreSQL, encrypt it for an age recipient, then publish it."""
     environment = connection_environment(database_url)
-    if not isinstance(age_recipient, str) or not re.fullmatch(r'age1[qpzry9x8gf2tvdw0s3jn54khce6mua7l]{58}', age_recipient):
-        raise ValueError('BACKUP_AGE_RECIPIENT must be a valid age public recipient.')
+    if not is_supported_age_recipient(age_recipient):
+        raise ValueError('BACKUP_AGE_RECIPIENT must be a valid age public recipient (legacy or post-quantum format).')
     runner = runner or subprocess.run
     executable_lookup = executable_lookup or shutil.which
     pg_dump = executable_lookup('pg_dump')
@@ -117,7 +116,7 @@ def create_backup(database_url, output_dir, *, age_recipient=None, runner=None, 
 
         verify_result = runner(
             [pg_restore, '--list', str(temporary_path)],
-            env=environment,
+            env=minimal_process_environment(),
             capture_output=True,
             text=True,
             check=False,
@@ -125,13 +124,9 @@ def create_backup(database_url, output_dir, *, age_recipient=None, runner=None, 
         if verify_result.returncode != 0:
             raise RuntimeError(f'pg_restore could not read the backup archive (exit status {verify_result.returncode}).')
 
-        age_environment = dict(os.environ)
-        for key in tuple(age_environment):
-            if key.startswith('PG') or key in {'DATABASE_URL', 'APP_SECRET', 'ADMIN_PASSWORD', 'REDIS_URL'}:
-                age_environment.pop(key, None)
         encrypt_result = runner(
             [age, '--encrypt', '--recipient', age_recipient, '--output', str(encrypted_path), str(temporary_path)],
-            env=age_environment,
+            env=minimal_process_environment(),
             capture_output=True,
             text=True,
             check=False,

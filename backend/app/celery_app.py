@@ -4,6 +4,7 @@ from urllib.parse import urlsplit
 from celery import Celery
 from celery.schedules import crontab
 from app.telemetry import init_telemetry, instrument_celery
+from scripts.backup_utils import is_post_quantum_age_recipient
 
 
 broker_url=os.getenv('CELERY_BROKER_URL','').strip()
@@ -29,14 +30,25 @@ if os.getenv('APP_ENV','development').strip().lower()=='production':
 schedule_setting=os.getenv('BACKUP_SCHEDULE_ENABLED','false').strip().lower()
 if schedule_setting not in {'true','false'}:
     raise RuntimeError('BACKUP_SCHEDULE_ENABLED must be true or false.')
+retention_setting=os.getenv('RETENTION_SCHEDULE_ENABLED','false').strip().lower()
+if retention_setting not in {'true','false'}:
+    raise RuntimeError('RETENTION_SCHEDULE_ENABLED must be true or false.')
+if os.getenv('APP_ENV','development').strip().lower()=='production' and retention_setting!='true':
+    raise RuntimeError('Production requires RETENTION_SCHEDULE_ENABLED=true and the Celery scheduler running.')
+try: personal_retention_days=int(os.getenv('PERSONAL_DATA_RETENTION_DAYS','0').strip())
+except ValueError: raise RuntimeError('PERSONAL_DATA_RETENTION_DAYS must be between 0 and 3650.')
+if not 0<=personal_retention_days<=3650: raise RuntimeError('PERSONAL_DATA_RETENTION_DAYS must be between 0 and 3650.')
 if schedule_setting=='true':
-    if not os.getenv('BACKUP_AGE_RECIPIENT','').strip() or not os.getenv('BACKUP_OUTPUT_DIR','').strip():
+    backup_recipient=os.getenv('BACKUP_AGE_RECIPIENT','').strip()
+    if not backup_recipient or not os.getenv('BACKUP_OUTPUT_DIR','').strip():
         raise RuntimeError('Scheduled backups require BACKUP_AGE_RECIPIENT and BACKUP_OUTPUT_DIR.')
+    if os.getenv('APP_ENV','development').strip().lower()=='production' and not is_post_quantum_age_recipient(backup_recipient):
+        raise RuntimeError('Production scheduled backups require an age 1.4 post-quantum recipient.')
     try: retention_days=int(os.getenv('BACKUP_RETENTION_DAYS','30'))
     except ValueError: raise RuntimeError('BACKUP_RETENTION_DAYS must be between 1 and 3650.')
     if not 1<=retention_days<=3650: raise RuntimeError('BACKUP_RETENTION_DAYS must be between 1 and 3650.')
 
-celery_app=Celery('itclub',broker=broker_url,include=['app.backup_tasks'])
+celery_app=Celery('itclub',broker=broker_url,include=['app.backup_tasks','app.retention_tasks'])
 init_telemetry(os.getenv('OTEL_SERVICE_NAME','itclub-worker'))
 instrument_celery()
 celery_app.conf.update(
@@ -89,3 +101,22 @@ if schedule_setting=='true':
             'options':{'expires':50},
         },
     }
+if retention_setting=='true':
+    celery_app.conf.beat_schedule.update({
+        'daily-page-view-retention':{
+            'task':'app.retention_tasks.prune_expired_page_views',
+            'schedule':crontab(hour=3,minute=15),
+            'options':{'expires':3600},
+        },
+        'daily-idempotency-retention':{
+            'task':'app.retention_tasks.purge_expired_idempotency_records',
+            'schedule':crontab(hour=3,minute=20),
+            'options':{'expires':3600},
+        },
+    })
+    if personal_retention_days>0:
+        celery_app.conf.beat_schedule['daily-public-submission-retention']={
+            'task':'app.retention_tasks.purge_expired_public_submissions',
+            'schedule':crontab(hour=3,minute=30),
+            'options':{'expires':3600},
+        }
