@@ -12,6 +12,7 @@ from backend.app.security_headers import api_content_security_policy, code_lab_w
 
 STATIC_ASSET_SUFFIXES = {
     ".avif",
+    ".bin",
     ".cjs",
     ".css",
     ".csv",
@@ -94,6 +95,7 @@ RUBY_ASSET_PREFIX = "/assets/vendor/ruby/3.4-wasm-wasi/2.11.1/"
 RUBY_WASI_ASSET_PREFIX = "/assets/vendor/ruby/wasm-wasi/2.11.1/"
 WASI_SHIM_ASSET_PREFIX = "/assets/vendor/browser-wasi-shim/0.4.2/"
 PHP_CLI_WASM_ASSET_PREFIX = "/assets/vendor/php-cli-wasm/0.2.0/"
+JAVA_WASM_ASSET_PREFIX = "/assets/vendor/java-wasm/0.1.0/"
 CODE_LAB_VENDOR_PREFIXES = (
     MONACO_ASSET_PREFIX,
     PYODIDE_ASSET_PREFIX,
@@ -103,8 +105,9 @@ CODE_LAB_VENDOR_PREFIXES = (
     RUBY_WASI_ASSET_PREFIX,
     WASI_SHIM_ASSET_PREFIX,
     PHP_CLI_WASM_ASSET_PREFIX,
+    JAVA_WASM_ASSET_PREFIX,
 )
-CODE_LAB_VENDOR_SUFFIXES = {".css", ".data", ".gif", ".js", ".json", ".mjs", ".png", ".svg", ".ttf", ".wasm", ".webp", ".woff", ".woff2", ".zip"}
+CODE_LAB_VENDOR_SUFFIXES = {".bin", ".css", ".data", ".gif", ".js", ".json", ".mjs", ".png", ".svg", ".ttf", ".wasm", ".webp", ".woff", ".woff2", ".zip"}
 SITEMAP_PATHS = ("/", "/events.html", "/programs.html", "/team.html", "/results.html", "/community.html", "/join.html", "/gallery.html", "/privacy.html")
 
 
@@ -148,6 +151,7 @@ class ITClubRequestHandler(SimpleHTTPRequestHandler):
                 RUBY_WASI_ASSET_PREFIX: ("assets/vendor/ruby/wasm-wasi/2.11.1", "frontend/node_modules/@ruby/wasm-wasi"),
                 WASI_SHIM_ASSET_PREFIX: ("assets/vendor/browser-wasi-shim/0.4.2", "frontend/node_modules/@bjorn3/browser_wasi_shim"),
                 PHP_CLI_WASM_ASSET_PREFIX: ("assets/vendor/php-cli-wasm/0.2.0", "frontend/node_modules/php-cli-wasm"),
+                JAVA_WASM_ASSET_PREFIX: ("assets/vendor/java-wasm/0.1.0",),
             }[vendor_prefix]
             for root in roots:
                 resolved_root = (site_root / root).resolve()
@@ -240,19 +244,19 @@ class ITClubRequestHandler(SimpleHTTPRequestHandler):
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Referrer-Policy", "strict-origin-when-cross-origin")
         request_path = urlsplit(self.path).path
-        if request_path in {"/programs.html", "/code-runner.html"}:
+        if request_path in {"/programs.html", "/code-runner.html", f"{JAVA_WASM_ASSET_PREFIX}worker-java.js"}:
             self.send_header("Cross-Origin-Embedder-Policy", "require-corp")
         if request_path == "/programs.html":
             self.send_header("Cross-Origin-Opener-Policy", "same-origin")
         if request_path == "/code-runner.js" or request_path.startswith(("/assets/vendor/pyodide/", "/assets/vendor/sqljs/")):
             self.send_header("Cross-Origin-Resource-Policy", "cross-origin")
-        elif request_path.startswith(("/assets/vendor/typescript/", WEBR_ASSET_PREFIX, RUBY_ASSET_PREFIX, RUBY_WASI_ASSET_PREFIX, WASI_SHIM_ASSET_PREFIX, PHP_CLI_WASM_ASSET_PREFIX)):
+        elif request_path.startswith(("/assets/vendor/typescript/", WEBR_ASSET_PREFIX, RUBY_ASSET_PREFIX, RUBY_WASI_ASSET_PREFIX, WASI_SHIM_ASSET_PREFIX, PHP_CLI_WASM_ASSET_PREFIX, JAVA_WASM_ASSET_PREFIX)):
             self.send_header("Cross-Origin-Resource-Policy", "same-origin")
         page_path = Path(self.translate_path(request_path))
         if page_path.is_dir() and (page_path / "index.html").is_file():
             page_path = page_path / "index.html"
             request_path = f"{request_path.rstrip('/')}/index.html" if request_path != "/" else "/index.html"
-        if request_path in {"/code-lab-worker.js", f"{WEBR_ASSET_PREFIX}dist/webr-worker.js"}:
+        if request_path in {"/code-lab-worker.js", f"{WEBR_ASSET_PREFIX}dist/webr-worker.js", f"{JAVA_WASM_ASSET_PREFIX}worker-java.js"}:
             origin = f"http://{self.headers.get('Host', '127.0.0.1')}"
             self.send_header("Content-Security-Policy", code_lab_worker_content_security_policy(origin))
             self.send_header("Cross-Origin-Resource-Policy", "same-origin")

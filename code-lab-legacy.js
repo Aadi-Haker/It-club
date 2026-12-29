@@ -26,9 +26,11 @@
   const RUBY_BASE_URL = new URL("/assets/vendor/ruby/3.4-wasm-wasi/2.11.1/dist/", window.location.href).href;
   const RUBY_WASI_BASE_URL = new URL("/assets/vendor/ruby/wasm-wasi/2.11.1/", window.location.href).href;
   const WASI_SHIM_BASE_URL = new URL("/assets/vendor/browser-wasi-shim/0.4.2/", window.location.href).href;
-  const localLanguages = new Set(["Python", "JavaScript", "HTML", "SQL"]);
-  const browserLanguages = new Set(["Python", "JavaScript", "SQL"]);
-  const containerLanguages = new Set(["Java", "C", "C++", "C#", "PHP", "Swift", "Kotlin", "TypeScript", "Go", "Rust", "Scala", "Dart", "R", "Ruby"]);
+  const JAVA_BASE_URL = new URL("/assets/vendor/java-wasm/0.1.0/", window.location.href).href;
+  const JAVA_TEAVM_BASE_URL = new URL("/assets/vendor/java-wasm/0.1.0/teavm/", window.location.href).href;
+  const localLanguages = new Set(["Python", "JavaScript", "HTML", "SQL", "Java", "TypeScript", "PHP", "R", "Ruby"]);
+  const browserLanguages = new Set(["Python", "JavaScript", "SQL", "Java", "TypeScript", "PHP", "R", "Ruby"]);
+  const containerLanguages = new Set(["C", "C++", "C#", "Swift", "Kotlin", "Go", "Rust", "Scala", "Dart"]);
   const verifiedContainerLanguages = new Set();
   let language = "Python";
   let currentRun = null;
@@ -151,8 +153,8 @@
   document.querySelectorAll(".language-card").forEach((card) => {
     if (browserLanguages.has(card.dataset.language)) {
       const hint = card.querySelector("span");
-      if (hint) hint.textContent = "Browser runtime included · Unavailable: Docker runtime";
-      card.setAttribute("aria-label", `${card.dataset.language} runs in your browser; its Docker runtime is unavailable.`);
+      if (hint) hint.textContent = "Browser runtime included · runs locally";
+      card.setAttribute("aria-label", `${card.dataset.language} runs locally in your browser; Docker is not required.`);
       return;
     }
     if (localLanguages.has(card.dataset.language)) return;
@@ -773,6 +775,8 @@ document.querySelector("#largest-form").addEventListener("submit", (event) => {
           rubyBaseUrl: RUBY_BASE_URL,
           rubyWasiBaseUrl: RUBY_WASI_BASE_URL,
           wasiShimBaseUrl: WASI_SHIM_BASE_URL,
+          javaBaseUrl: JAVA_BASE_URL,
+          javaTeavmBaseUrl: JAVA_TEAVM_BASE_URL,
         });
         status.textContent = runnerLanguage === "python" ? "LOADING PYTHON" : "RUNNING";
       } catch (error) {

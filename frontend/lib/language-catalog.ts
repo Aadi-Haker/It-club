@@ -306,7 +306,7 @@ export const languageCatalog: readonly LanguageEntry[] = languageGroups.flatMap(
     const id = languageId(displayName);
     const executionEngine = id === "python"
       ? "pyodide"
-      : id === "typescript" ? "typescript-worker" : id === "javascript" ? "browser-worker" : null;
+      : id === "typescript" ? "typescript-worker" : ["javascript", "java"].includes(id) ? "browser-worker" : null;
     return {
       displayName,
       id,
@@ -316,9 +316,11 @@ export const languageCatalog: readonly LanguageEntry[] = languageGroups.flatMap(
       editorMode: editorModeById[id] ?? "plain",
       executionSupported: executionEngine !== null,
       executionEngine,
-      runtimeVersion: id === "python" ? PYODIDE_RUNTIME_VERSION : id === "typescript" ? TYPESCRIPT_RUNTIME_VERSION : null,
+      runtimeVersion: id === "python" ? PYODIDE_RUNTIME_VERSION : id === "typescript" ? TYPESCRIPT_RUNTIME_VERSION : id === "java" ? "25" : null,
       securityRestrictions: executionEngine
-        ? id === "typescript"
+        ? id === "java"
+          ? "Compiles and runs Java locally with a pinned WebAssembly toolchain. No remote compiler is used; browser memory is not hard-capped and this is not a hostile-code sandbox."
+          : id === "typescript"
           ? "Transpiles TypeScript locally in a browser Worker and runs the JavaScript there; semantic type checking and imported modules are not supported. No remote compiler is used; browser memory is not hard-capped and this is not a hostile-code sandbox."
           : "Runs in a browser Worker on this device. No remote compiler is used; browser memory is not hard-capped and this is not a hostile-code sandbox."
         : "Execution is unavailable for this language. Code stays in this browser unless you save it locally or download it.",

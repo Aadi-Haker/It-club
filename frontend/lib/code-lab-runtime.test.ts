@@ -26,9 +26,9 @@ function memoryStorage(): Storage {
 }
 
 describe("Code Lab browser runtime protocol", () => {
-  it("enables only the local Python, JavaScript, and TypeScript catalog entries", () => {
+  it("enables the local Python, JavaScript, TypeScript, and Java catalog entries", () => {
     const enabled = languageCatalog.filter((language) => language.executionSupported);
-    expect(enabled.map((language) => language.id).sort()).toEqual(["javascript", "python", "typescript"]);
+    expect(enabled.map((language) => language.id).sort()).toEqual(["java", "javascript", "python", "typescript"]);
   });
 
   it("validates supported requests and rejects unsupported languages and oversized UTF-8 payloads", () => {
@@ -36,8 +36,8 @@ describe("Code Lab browser runtime protocol", () => {
       .toMatchObject({ languageId: "python", code: "print(1)" });
     expect(validateCodeLabRunRequest({ kind: "run", requestId: "run-ts", languageId: "typescript", code: "console.log(1)", stdin: "" }))
       .toMatchObject({ languageId: "typescript", code: "console.log(1)" });
-    expect(() => validateCodeLabRunRequest({ kind: "run", requestId: "run-2", languageId: "java", code: "", stdin: "" }))
-      .toThrow("no local execution runtime");
+    expect(validateCodeLabRunRequest({ kind: "run", requestId: "run-java", languageId: "java", code: "public class Main {}", stdin: "" }))
+      .toMatchObject({ languageId: "java", code: "public class Main {}" });
     expect(() => validateCodeLabRunRequest({
       kind: "run", requestId: "run-3", languageId: "javascript", code: "🙂".repeat(CODE_LAB_LIMITS.sourceBytes), stdin: "",
     })).toThrow("Source code exceeds");
@@ -90,7 +90,7 @@ describe("Code Lab browser runtime protocol", () => {
 
     expect(policy).toContain("frame-ancestors 'self'");
     expect(policy).toContain("connect-src https://code.example.test/code-lab/runner/workers/ https://code.example.test/pyodide/");
-    expect(policy).toContain("worker-src blob:");
+    expect(policy).toContain("worker-src 'self' blob:");
     expect(policy).toContain("script-src https://code.example.test/code-lab/runner/ https://code.example.test/pyodide/ https://code.example.test/typescript/");
     expect(policy).not.toContain("connect-src 'self'");
     expect(policy).not.toContain("*");

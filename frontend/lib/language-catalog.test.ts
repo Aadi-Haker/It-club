@@ -29,9 +29,9 @@ describe("language catalog", () => {
     expect(languageCatalog.find(({ displayName }) => displayName === "XML")?.fileExtensions).toContain(".xml");
   });
 
-  it("enables only the local Python, JavaScript, and TypeScript execution adapters", () => {
+  it("enables the local Python, JavaScript, TypeScript, and Java execution adapters", () => {
     expect(languageCatalog.filter((language) => language.executionSupported).map(({ id }) => id).sort())
-      .toEqual(["javascript", "python", "typescript"]);
+      .toEqual(["java", "javascript", "python", "typescript"]);
 
     for (const language of languageCatalog) {
       expect(language.id).toBeTruthy();
@@ -44,6 +44,8 @@ describe("language catalog", () => {
         expect(language).toMatchObject({ executionSupported: true, executionEngine: "browser-worker", runtimeVersion: null });
       } else if (language.id === "typescript") {
         expect(language).toMatchObject({ executionSupported: true, executionEngine: "typescript-worker", runtimeVersion: "5.9.3" });
+      } else if (language.id === "java") {
+        expect(language).toMatchObject({ executionSupported: true, executionEngine: "browser-worker", runtimeVersion: "25" });
       } else {
         expect(language).toMatchObject({ executionSupported: false, executionEngine: null, runtimeVersion: null });
         expect(language.securityRestrictions).toContain("Execution is unavailable");

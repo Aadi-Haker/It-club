@@ -23,6 +23,8 @@ To check the optimized Next.js build, set the three `NEXT_PUBLIC_*` values to pu
 
 ## Coverage boundaries
 
+See [`PERFORMANCE_TESTING.md`](PERFORMANCE_TESTING.md) for the controlled load-test protocol and required capacity measurements. No load or production-capacity claim is implied by the unit-test suites.
+
 The current suites cover API behavior and selected regressions, plus frontend schemas, Code Lab task progression/catalog behavior, admin API URL configuration, and the isolated legacy Python runner. They do not replace database-service integration against production PostgreSQL/Redis, browser end-to-end testing, load testing, deployment verification, or a full security assessment. Docker image builds are part of CI; local Docker runtime checks require a running Docker daemon.
 
 Backend tests use a unique temporary SQLite database per test process and remove it when pytest exits; they do not read or modify the repository's ignored `test_itclub.db` file.

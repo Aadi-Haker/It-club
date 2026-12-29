@@ -80,7 +80,7 @@ export function CodeLabWorkspace({ nonce }: { nonce: string }) {
   const [category, setCategory] = useState("All categories");
   const [code, setCode] = useState(() => getStarterCode("python"));
   const [codeDrafts, setCodeDrafts] = useState<CodeDrafts>(() => ({ python: getStarterCode("python") }));
-  const [status, setStatus] = useState("Ready. Python, JavaScript, and TypeScript execute locally in your browser.");
+  const [status, setStatus] = useState("Ready. Python, JavaScript, TypeScript, and Java execute locally in your browser.");
   const [snippetSaved, setSnippetSaved] = useState(false);
   const [visibleHintId, setVisibleHintId] = useState<string | null>(null);
   const [stdin, setStdin] = useState("");
@@ -406,7 +406,7 @@ export function CodeLabWorkspace({ nonce }: { nonce: string }) {
     setExitCode(null);
     setElapsedMs(null);
     clearMarkers();
-    setStatus("Starter loaded. Python, JavaScript, and TypeScript run locally in your browser.");
+    setStatus("Starter loaded. Supported browser runtimes run locally in your browser.");
   }
 
   function updateCode(value: string) {
@@ -554,10 +554,10 @@ export function CodeLabWorkspace({ nonce }: { nonce: string }) {
         <p className="eyebrow">IT Club developer tools</p>
         <h1 id="code-lab-title">Code Lab</h1>
         <p className="hero-copy">
-          Explore the language catalog, edit a snippet, and run supported Python, JavaScript, and TypeScript locally in your browser.
+          Explore the language catalog, edit a snippet, and run supported Python, JavaScript, TypeScript, and Java locally in your browser.
         </p>
         <div className="code-lab-notice" role="note">
-          <strong>Browser execution limits:</strong> code and input stay on this device. Python, JavaScript, and TypeScript run;
+          <strong>Browser execution limits:</strong> code and input stay on this device. Python, JavaScript, TypeScript, and Java run;
           browser workers cannot provide a reliable hard memory limit and are not a hostile-code sandbox.
         </div>
       </section>
@@ -805,7 +805,7 @@ export function CodeLabWorkspace({ nonce }: { nonce: string }) {
                 <dd>{selectedLanguage.fileExtensions.length ? selectedLanguage.fileExtensions.join(", ") : "Not listed"}</dd>
               </div>
               <div><dt>Highlighting identifier</dt><dd>{selectedLanguage.syntaxHighlightingId}</dd></div>
-              <div><dt>Runtime</dt><dd>{selectedLanguage.executionEngine === "pyodide" ? `Pyodide ${PYODIDE_RUNTIME_VERSION}` : selectedLanguage.executionEngine === "typescript-worker" ? `TypeScript ${TYPESCRIPT_RUNTIME_VERSION} + Browser Worker` : selectedLanguage.executionEngine === "browser-worker" ? "Browser Worker" : "Unavailable"}</dd></div>
+              <div><dt>Runtime</dt><dd>{selectedLanguage.executionEngine === "pyodide" ? `Pyodide ${PYODIDE_RUNTIME_VERSION}` : selectedLanguage.executionEngine === "typescript-worker" ? `TypeScript ${TYPESCRIPT_RUNTIME_VERSION} + Browser Worker` : selectedLanguage.id === "java" ? "Java 25 + TeaVM WebAssembly" : selectedLanguage.executionEngine === "browser-worker" ? "Browser Worker" : "Unavailable"}</dd></div>
               <div><dt>Execution</dt><dd>{selectedLanguage.executionSupported ? "Local browser only" : "Unavailable"}</dd></div>
             </dl>
             <p className="language-security-note">{selectedLanguage.securityRestrictions}</p>

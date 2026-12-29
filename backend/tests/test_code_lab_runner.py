@@ -41,11 +41,13 @@ def test_runner_bounds_local_payloads_and_marks_truncated_output():
     assert "OUTPUT_TRUNCATION_NOTICE" in RUNNER_SOURCE
 
 
-def test_four_languages_run_in_the_browser_and_fourteen_use_docker():
-    assert 'code-lab-legacy.js?v=code-lab-docker-v1' in HOST_SCRIPT_SOURCE
-    assert 'const localLanguages = new Set(["Python", "JavaScript", "HTML", "SQL"])' in RUNNER_SOURCE
-    assert 'const browserLanguages = new Set(["Python", "JavaScript", "SQL"])' in RUNNER_SOURCE
-    assert 'const containerLanguages = new Set(["Java", "C", "C++", "C#", "PHP", "Swift", "Kotlin", "TypeScript", "Go", "Rust", "Scala", "Dart", "R", "Ruby"])' in RUNNER_SOURCE
+def test_eight_languages_run_in_the_browser_and_nine_use_docker():
+    assert 'code-lab-legacy.js?v=code-lab-docker-v3' in HOST_SCRIPT_SOURCE
+    assert 'const localLanguages = new Set(["Python", "JavaScript", "HTML", "SQL", "Java", "TypeScript", "PHP", "R", "Ruby"])' in RUNNER_SOURCE
+    assert 'const browserLanguages = new Set(["Python", "JavaScript", "SQL", "Java", "TypeScript", "PHP", "R", "Ruby"])' in RUNNER_SOURCE
+    assert 'const containerLanguages = new Set(["C", "C++", "C#", "Swift", "Kotlin", "Go", "Rust", "Scala", "Dart"])' in RUNNER_SOURCE
+    assert "Browser runtime included · runs locally" in RUNNER_SOURCE
+    assert "Browser runtime included · Unavailable: Docker runtime" not in RUNNER_SOURCE
     assert "verifiedContainerLanguages.has(language)" in RUNNER_SOURCE
     assert 'fetch("/api/local/code-lab/status"' in RUNNER_SOURCE
     assert 'new WebSocket(endpoint)' in RUNNER_SOURCE
@@ -61,7 +63,8 @@ def test_four_languages_run_in_the_browser_and_fourteen_use_docker():
     assert 'previewDocument.createElement("meta")' in RUNNER_SOURCE
     assert "connect-src 'none'" in RUNNER_SOURCE
     assert "form-action 'none'" in RUNNER_SOURCE
-    assert "Python, JavaScript, SQL, and sandboxed HTML preview run in the browser." in PROGRAMS_SOURCE
+    assert "Python, JavaScript, SQL, Java, TypeScript, PHP, R, and Ruby run locally in isolated browser workers; HTML is shown in a sandboxed preview." in PROGRAMS_SOURCE
+    assert "Nine compiled languages require a verified local Docker runtime." in PROGRAMS_SOURCE
     assert "No code or input is sent to a remote compiler." in PROGRAMS_SOURCE
     assert 'f"{base_origin}/api/local/code-lab/status"' in SECURITY_HEADERS
     assert '"denoland/deno:2.2.3"' in EXECUTION_SOURCE
@@ -88,6 +91,14 @@ def test_four_languages_run_in_the_browser_and_fourteen_use_docker():
     assert 'script_sources.append("blob:")' in SECURITY_HEADERS
     assert "*websocket_sources" in SECURITY_HEADERS
     assert "https://cdn.jsdelivr.net" in SECURITY_HEADERS
+
+
+def test_additional_wasm_runtimes_are_routed_to_browser_without_docker():
+    assert 'const browserLanguages = new Set(["Python", "JavaScript", "SQL", "Java", "TypeScript", "PHP", "R", "Ruby"])' in RUNNER_SOURCE
+    assert 'const containerLanguages = new Set(["C", "C++", "C#", "Swift", "Kotlin", "Go", "Rust", "Scala", "Dart"])' in RUNNER_SOURCE
+    assert 'if (browserLanguages.has(language))' in RUNNER_SOURCE
+    assert 'result = await runInSandbox(code, language.toLowerCase(), controller.signal, runState)' in RUNNER_SOURCE
+    assert 'else if (containerLanguages.has(language))' in RUNNER_SOURCE
 
 
 def test_python_runner_uses_interactive_terminal_input_without_a_batch_input_box():

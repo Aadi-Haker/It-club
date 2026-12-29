@@ -2,6 +2,7 @@ import atexit
 import asyncio
 import csv
 import io
+import json
 import os
 import subprocess
 import sys
@@ -14,7 +15,7 @@ from uuid import uuid4
 import pytest
 from fastapi import HTTPException
 from starlette.requests import Request
-from sqlalchemy import event as sqlalchemy_event, select
+from sqlalchemy import event as sqlalchemy_event, select, text
 from sqlalchemy.exc import SQLAlchemyError
 os.environ['APP_ENV']='test'
 os.environ['APP_SECRET']='test-secret-key-that-is-long-enough-123456789'
@@ -1774,6 +1775,7 @@ def test_legacy_code_lab_isolation_headers_and_terminal_assets_are_scoped():
         ('/assets/vendor/browser-wasi-shim/0.4.2/dist/index.js','javascript',b'WASI'),
         ('/assets/vendor/php-cli-wasm/0.2.0/PhpCliWeb.mjs','javascript',b'provideInput'),
         ('/assets/vendor/php-cli-wasm/0.2.0/php8.4-cli-web.mjs','javascript',b'wasm'),
+        ('/assets/vendor/java-wasm/0.1.0/worker-java.js','javascript',b'initialized'),
         ('/assets/vendor/ruby/wasm-wasi/2.11.1/package.json','application/json',b'MIT'),
         ('/assets/vendor/browser-wasi-shim/0.4.2/package.json','application/json',b'MIT OR Apache-2.0'),
         ('/assets/vendor/licenses/typescript-5.9.3.txt','text/plain',b'Apache License'),
@@ -1795,9 +1797,11 @@ def test_legacy_code_lab_isolation_headers_and_terminal_assets_are_scoped():
     for path in (
         '/assets/vendor/webr/0.6.1/dist/R.wasm',
         '/assets/vendor/ruby/3.4-wasm-wasi/2.11.1/dist/ruby+stdlib.wasm',
+        '/assets/vendor/java-wasm/0.1.0/teavm/compiler.wasm',
     ):
         response=client.get(path)
         assert response.status_code==200 and response.content.startswith(b'\x00asm')
+    assert client.get('/assets/vendor/java-wasm/0.1.0/teavm/compile-classlib-teavm.bin').status_code==200
     assert client.get('/assets/vendor/monaco/vs/loader.js.map').status_code==404
     assert client.get('/assets/vendor/typescript/5.9.3/typescript.js.map').status_code==404
     assert client.get('/code-runner.js').headers.get('cross-origin-resource-policy')=='cross-origin'
@@ -1811,6 +1815,7 @@ def test_legacy_code_lab_isolation_headers_and_terminal_assets_are_scoped():
     assert "script-src 'self' 'unsafe-eval' 'wasm-unsafe-eval'" in worker_policy
     assert 'http://testserver/assets/vendor/pyodide/' in worker_policy
     assert 'http://testserver/assets/vendor/sqljs/' in worker_policy
+    assert 'http://testserver/assets/vendor/java-wasm/0.1.0/' in worker_policy
     for runtime_prefix in (
         '/assets/vendor/webr/0.6.1/',
         '/assets/vendor/ruby/3.4-wasm-wasi/2.11.1/',
@@ -1827,11 +1832,19 @@ def test_legacy_code_lab_isolation_headers_and_terminal_assets_are_scoped():
     assert 'http://testserver/assets/vendor/webr/0.6.1/' in webr_worker.headers['content-security-policy']
     assert client.get('/assets/vendor/webr/0.6.1/dist/webr-worker.js.map').status_code==404
     assert client.get('/assets/vendor/php-cli-wasm/0.2.0/php8.4-cli-web.mjs.map').status_code==404
+    java_worker=client.get('/assets/vendor/java-wasm/0.1.0/worker-java.js')
+    assert java_worker.status_code==200
+    assert java_worker.headers.get('cross-origin-resource-policy')=='same-origin'
+    assert java_worker.headers.get('cross-origin-embedder-policy')=='require-corp'
+    assert "script-src 'self' 'unsafe-eval' 'wasm-unsafe-eval'" in java_worker.headers['content-security-policy']
+    assert 'http://testserver/assets/vendor/java-wasm/0.1.0/' in java_worker.headers['content-security-policy']
+    assert client.get('/assets/vendor/java-wasm/0.1.0/teavm/compiler.wasm').headers.get('cross-origin-resource-policy')=='same-origin'
 
     programs_policy=programs.headers['content-security-policy']
     assert "style-src-attr 'unsafe-inline'" in programs_policy
     assert 'http://testserver/assets/vendor/php-cli-wasm/0.2.0/' not in programs_policy
     assert 'http://testserver/assets/vendor/webr/0.6.1/' not in programs_policy
+    assert 'http://testserver/assets/vendor/java-wasm/0.1.0/' in programs_policy
     style_element_policy=programs_policy.split('style-src-elem ',1)[1].split(';',1)[0]
     assert 'blob:' in style_element_policy and "'unsafe-inline'" in style_element_policy
     assert "style-src-attr 'unsafe-inline'" not in runner.headers['content-security-policy']
@@ -2191,6 +2204,7 @@ def test_media_download_rejects_untrusted_names(tmp_path,monkeypatch):
         assert client.get(f'/api/admin/media/{filename}').status_code==404
 
 @pytest.mark.parametrize(('setting','value','expected_message'),[
+    ('UPLOAD_SCANNING_ENABLED','false','UPLOAD_SCANNING_ENABLED=true'),
     ('COOKIE_SECURE','false','COOKIE_SECURE=true'),
     ('APP_SECRET','a'*64,'64+ diverse hexadecimal characters'),
     ('DATABASE_URL','sqlite:///./production.db','PostgreSQL'),
@@ -2228,6 +2242,7 @@ def test_production_startup_rejects_development_configuration(setting,value,expe
             'DATABASE_URL':'postgresql+psycopg://itclub:password@db.itclub-production.net:5432/itclub',
             'REDIS_URL':'rediss://itclub:password@redis.itclub-production.net:6379/0',
             'COOKIE_SECURE':'true',
+            'UPLOAD_SCANNING_ENABLED':'true',
             'CORS_ORIGINS':'https://club.itclub-production.net',
             'FORWARDED_ALLOW_IPS':'10.20.0.5,10.20.0.0/24',
             'RETENTION_SCHEDULE_ENABLED':'true',
@@ -2266,6 +2281,7 @@ def test_production_startup_disables_schema_docs_with_valid_configuration():
             'DATABASE_URL':'postgresql+psycopg://itclub:password@db.itclub-production.net:5432/itclub',
             'REDIS_URL':'rediss://itclub:password@redis.itclub-production.net:6379/0',
             'COOKIE_SECURE':'true',
+            'UPLOAD_SCANNING_ENABLED':'true',
             'CORS_ORIGINS':'https://club.itclub-production.net',
             'FORWARDED_ALLOW_IPS':'10.20.0.5,10.20.0.0/24',
             'RETENTION_SCHEDULE_ENABLED':'true',
@@ -2545,7 +2561,7 @@ def test_page_view_retention_preserves_security_audit_events():
         assert session.scalar(select(Audit.id).where(Audit.resource_id=='retention-security-event')) is not None
 
 def test_personal_data_retention_removes_expired_submission_snapshots_and_guards():
-    from app.models import ContentVersion, MembershipEmailGuard, RecycleBinItem, RegistrationEmailGuard
+    from app.models import ContentVersion, MembershipEmailGuard, MessageReply, RecycleBinItem, RegistrationEmailGuard
     from app.retention import purge_expired_public_submissions
 
     now=datetime.now(timezone.utc)
@@ -2560,6 +2576,7 @@ def test_personal_data_retention_removes_expired_submission_snapshots_and_guards
         session.add_all([expired_membership,expired_registration,expired_contact,recent_membership,event])
         session.flush()
         session.add_all([
+            MessageReply(record_id=expired_contact.id,author='synthetic-admin',body='Reply covered by contact retention.'),
             MembershipEmailGuard(email_normalized='expired@example.test'),
             MembershipEmailGuard(email_normalized='keep@example.test'),
             RegistrationEmailGuard(email_normalized='registration@example.test',event_public_id=event_id),
@@ -2574,6 +2591,7 @@ def test_personal_data_retention_removes_expired_submission_snapshots_and_guards
         assert session.get(Record,expired_membership.id) is None
         assert session.get(Record,expired_registration.id) is None
         assert session.get(Record,expired_contact.id) is None
+        assert session.scalar(select(MessageReply.id).where(MessageReply.record_id==expired_contact.id)) is None
         assert session.get(Record,recent_membership.id) is not None
         assert session.scalar(select(MembershipEmailGuard).where(MembershipEmailGuard.email_normalized=='expired@example.test')) is None
         assert session.scalar(select(MembershipEmailGuard).where(MembershipEmailGuard.email_normalized=='keep@example.test')) is not None
@@ -2913,12 +2931,12 @@ def test_record_status_migration_runs_on_a_fresh_schema():
             os.environ['DATABASE_URL']=f"sqlite:///{database_path.as_posix()}"
             command.upgrade(config,'head')
             inspector=inspect(migration_engine)
-            assert {'records','membership_email_guards','site_settings','backup_runs','gallery_albums','gallery_photos'}<=set(inspector.get_table_names())
+            assert {'records','membership_email_guards','site_settings','backup_runs','gallery_albums','gallery_photos','message_replies'}<=set(inspector.get_table_names())
             assert 'mfa_nonce' in {column['name'] for column in inspector.get_columns('rbac_accounts')}
             assert 'content_versions' in inspector.get_table_names()
             assert 'site_content' in {column['name'] for column in inspector.get_columns('site_settings')}
             with migration_engine.connect() as connection:
-                assert connection.execute(text('SELECT version_num FROM alembic_version')).scalar_one()=='0015_idempotency_records'
+                assert connection.execute(text('SELECT version_num FROM alembic_version')).scalar_one()=='0016_contact_message_replies'
         finally:
             if previous_url is None: os.environ.pop('DATABASE_URL',None)
             else: os.environ['DATABASE_URL']=previous_url
@@ -2946,9 +2964,9 @@ def test_email_guard_and_settings_migrations_apply_to_existing_schema():
 
             with migration_engine.connect() as connection:
                 assert connection.execute(text('SELECT email_normalized FROM membership_email_guards')).scalars().all()==['legacy@example.com']
-                assert connection.execute(text('SELECT version_num FROM alembic_version')).scalar_one()=='0015_idempotency_records'
+                assert connection.execute(text('SELECT version_num FROM alembic_version')).scalar_one()=='0016_contact_message_replies'
             migrated_tables=set(inspect(migration_engine).get_table_names())
-            assert {'membership_email_guards','site_settings','backup_runs','registration_email_guards','content_versions','gallery_albums','gallery_photos'}<=migrated_tables
+            assert {'membership_email_guards','site_settings','backup_runs','registration_email_guards','content_versions','gallery_albums','gallery_photos','message_replies'}<=migrated_tables
             assert 'site_content' in {column['name'] for column in inspect(migration_engine).get_columns('site_settings')}
             assert 'rbac_accounts' not in migrated_tables
         finally:
@@ -3254,7 +3272,7 @@ def test_gallery_migration_is_backed_up_before_upgrade_and_keeps_existing_rows()
             assert {'gallery_albums','gallery_photos'}<=set(inspector.get_table_names())
             with migration_engine.connect() as connection:
                 assert connection.execute(text('SELECT name FROM records WHERE id=41')).scalar_one()=='existing record'
-                assert connection.execute(text('SELECT version_num FROM alembic_version')).scalar_one()=='0015_idempotency_records'
+                assert connection.execute(text('SELECT version_num FROM alembic_version')).scalar_one()=='0016_contact_message_replies'
             backup_engine=create_engine(f"sqlite:///{backup_path.as_posix()}")
             with backup_engine.connect() as backup:
                 assert backup.execute(text('SELECT name FROM records WHERE id=41')).scalar_one()=='existing record'
@@ -3402,3 +3420,162 @@ def test_media_upload_idempotency_replays_original_private_asset_without_creatin
     assert replay.headers['idempotency-replayed']=='true'
     assert replay.json()==first.json()
     assert len(list(tmp_path.iterdir()))==1
+
+
+def test_contact_replies_are_private_persisted_and_sent_through_the_worker(monkeypatch):
+    monkeypatch.setenv('CELERY_BROKER_URL','memory://')
+    from app import contact_mail_tasks
+    from app.main import MessageReply
+    queued=[]
+    sent=[]
+    monkeypatch.setattr(contact_mail_tasks.deliver_contact_reply,'delay',lambda reply_id:queued.append(reply_id))
+    monkeypatch.setattr(contact_mail_tasks,'send_contact_reply',lambda *args:sent.append(args))
+
+    with TestClient(app) as visitor:
+        submission=visitor.post('/api/public/contacts',json={
+            'name':'Inbox Visitor','email':'inbox-visitor@example.com','consent':True,
+            'data':{'subject':'Club question','message':'Could you share more details?'},
+        })
+    assert submission.status_code==200
+    with SessionLocal() as session:
+        record=session.scalar(select(Record).where(Record.public_id==submission.json()['id']))
+        record_id=record.id
+
+    with TestClient(app) as admin:
+        assert login_with(admin,'admin','test-password-that-is-long-enough').status_code==200
+        assert admin.get(f'/api/admin/records/{record_id}/replies').status_code==200
+        denied=admin.post(f'/api/admin/records/{record_id}/replies',json={'body':'A reply without CSRF'})
+        assert denied.status_code==403
+        queued_reply=admin.post(f'/api/admin/records/{record_id}/replies',json={'body':'Thanks for reaching out.'},headers=csrf_headers(admin))
+        assert queued_reply.status_code==202
+        reply_id=queued_reply.json()['id']
+        assert queued==[reply_id]
+        assert queued_reply.json()['delivery_status']=='pending'
+        conversation=admin.get(f'/api/admin/records/{record_id}/replies')
+        assert conversation.json()['message']['subject']=='Club question'
+        assert conversation.json()['replies'][0]['body']=='Thanks for reaching out.'
+
+    contact_mail_tasks.deliver_contact_reply.run(reply_id)
+    with SessionLocal() as session:
+        reply=session.get(MessageReply,reply_id)
+        record=session.get(Record,record_id)
+        assert reply.delivery_status=='sent'
+        assert reply.delivery_attempts==1 and reply.delivered_at is not None
+        assert record.status=='replied'
+    assert sent[0][0]=='inbox-visitor@example.com'
+    assert sent[0][1]=='Re: Club question'
+    assert sent[0][2]=='Thanks for reaching out.'
+
+
+def test_contact_reply_api_denies_members_and_rejects_empty_replies(monkeypatch):
+    monkeypatch.setenv('CELERY_BROKER_URL','memory://')
+    from app.main import Record, SessionLocal
+    with TestClient(app) as super_admin:
+        assert login_with(super_admin,'admin','test-password-that-is-long-enough').status_code==200
+        member=create_account(super_admin,'reply-reader','member')
+        assert member.status_code==201
+        with SessionLocal() as session:
+            record=Record(kind='contact',name='Private visitor',email='private@example.test',
+                          payload={'subject':'Private','message':'Do not expose to members.'},status='new')
+            session.add(record);session.commit();record_id=record.id
+        with TestClient(app) as member_client:
+            assert login_with(member_client,'reply-reader','Member-or-admin-passphrase-12!').status_code==200
+            assert member_client.get(f'/api/admin/records/{record_id}/replies').status_code==403
+            denied=member_client.post(f'/api/admin/records/{record_id}/replies',json={'body':'No access'},headers=csrf_headers(member_client))
+            assert denied.status_code==403
+        invalid=super_admin.post(f'/api/admin/records/{record_id}/replies',json={'body':'   '},headers=csrf_headers(super_admin))
+        assert invalid.status_code==422
+
+
+def test_contact_reply_is_retained_when_queue_fails_and_can_be_retried(monkeypatch):
+    monkeypatch.setenv('CELERY_BROKER_URL','memory://')
+    from app import contact_mail_tasks
+    from app.main import MessageReply
+    queued=[]
+    def unavailable(_reply_id):
+        raise RuntimeError('broker unavailable')
+    monkeypatch.setattr(contact_mail_tasks.deliver_contact_reply,'delay',unavailable)
+    with TestClient(app) as visitor:
+        submission=visitor.post('/api/public/contacts',json={
+            'name':'Queue Failure Visitor','email':'queue-failure@example.com','consent':True,
+            'data':{'subject':'Queue check','message':'Please keep this message.'},
+        })
+    with SessionLocal() as session:
+        record=session.scalar(select(Record).where(Record.public_id==submission.json()['id']))
+        record_id=record.id
+
+    with TestClient(app) as admin:
+        assert login_with(admin,'admin','test-password-that-is-long-enough').status_code==200
+        unavailable_reply=admin.post(f'/api/admin/records/{record_id}/replies',json={'body':'Saved despite queue outage.'},headers=csrf_headers(admin))
+        assert unavailable_reply.status_code==503
+        conversation=admin.get(f'/api/admin/records/{record_id}/replies').json()
+        reply=conversation['replies'][0]
+        assert reply['body']=='Saved despite queue outage.'
+        assert reply['delivery_status']=='failed'
+        monkeypatch.setattr(contact_mail_tasks.deliver_contact_reply,'delay',lambda reply_id:queued.append(reply_id))
+        retried=admin.post(f"/api/admin/contact-replies/{reply['id']}/retry",headers=csrf_headers(admin))
+        assert retried.status_code==202
+        assert retried.json()['delivery_status']=='pending'
+        assert queued==[reply['id']]
+
+
+def test_contact_reply_body_uses_configured_kms_encryption(monkeypatch):
+    from app import main as backend
+    from app.models import MessageReply
+    import hashlib
+
+    with SessionLocal() as session:
+        record=Record(kind='contact',name='Encrypted visitor',email='encrypted@example.com',
+                      payload={'subject':'Encrypted','message':'Original message'},status='new')
+        session.add(record);session.commit();record_id=record.id
+
+        class FakeKms:
+            values={}
+            def encrypt(self,value,aad):
+                ciphertext=f'ciphertext-{len(self.values)}'
+                self.values[(ciphertext,aad)]=value
+                return ciphertext
+            def decrypt(self,ciphertext,aad):
+                return self.values[(ciphertext,aad)]
+            def hmac(self,value):
+                return hashlib.sha256(value.encode()).hexdigest()
+
+        monkeypatch.setattr(backend,'PII_FIELD_ENCRYPTION_ENABLED',True)
+        monkeypatch.setattr(backend,'PII_FIELD_ENCRYPTION_ERASE_PLAINTEXT',True)
+        monkeypatch.setattr(backend,'kms_client',FakeKms())
+        reply=MessageReply(record_id=record_id,author='encrypted-admin',body='Private reply text.')
+        session.add(reply);session.commit()
+        reply_id=reply.id
+        stored=session.execute(
+            text('SELECT body, body_ciphertext FROM message_replies WHERE id=:id'),
+            {'id':reply_id},
+        ).one()
+        assert stored.body==''
+        assert json.loads(stored.body_ciphertext)['body'].startswith('ciphertext-')
+        session.expire(reply)
+        assert reply.body=='Private reply text.'
+
+
+def test_permanent_contact_deletion_removes_associated_replies():
+    from app.models import MessageReply, RecycleBinItem
+
+    with SessionLocal() as session:
+        record=Record(kind='contact',name='Deleted visitor',email='deleted@example.com',
+                      payload={'subject':'Old question','message':'Old message'},status='replied',
+                      deleted_at=datetime.now(timezone.utc),deleted_by='synthetic-admin')
+        session.add(record);session.flush()
+        reply=MessageReply(record_id=record.id,author='synthetic-admin',body='Reply under retention.')
+        item=RecycleBinItem(item_type='record',item_id=str(record.id),label=record.name,
+                            snapshot={'kind':'contact'},deleted_by='synthetic-admin')
+        session.add_all([reply,item]);session.commit()
+        record_id,reply_id,item_id=record.id,reply.id,item.id
+
+    with TestClient(app) as super_admin:
+        assert login_with(super_admin,'admin','test-password-that-is-long-enough').status_code==200
+        response=super_admin.delete(f'/api/super-admin/recycle-bin/{item_id}',headers=csrf_headers(super_admin))
+        assert response.status_code==200
+
+    with SessionLocal() as session:
+        assert session.get(Record,record_id) is None
+        assert session.get(MessageReply,reply_id) is None
+        assert session.get(RecycleBinItem,item_id) is None

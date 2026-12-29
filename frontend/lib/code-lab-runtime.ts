@@ -38,9 +38,9 @@ export function createRunnerContentSecurityPolicy(origin: string): string {
   const runnerOrigin = new URL(origin).origin;
   return [
     "default-src 'none'",
-    `script-src ${runnerOrigin}/code-lab/runner/ ${runnerOrigin}/pyodide/ ${runnerOrigin}/typescript/ blob: 'unsafe-eval' 'wasm-unsafe-eval'`,
-    `connect-src ${runnerOrigin}/code-lab/runner/workers/ ${runnerOrigin}/pyodide/`,
-    "worker-src blob:",
+    `script-src ${runnerOrigin}/code-lab/runner/ ${runnerOrigin}/pyodide/ ${runnerOrigin}/typescript/ ${runnerOrigin}/code-lab/java-wasm/ blob: 'unsafe-eval' 'wasm-unsafe-eval'`,
+    `connect-src ${runnerOrigin}/code-lab/runner/workers/ ${runnerOrigin}/pyodide/ ${runnerOrigin}/code-lab/java-wasm/`,
+    "worker-src 'self' blob:",
     "style-src 'none'",
     "img-src 'none'",
     "font-src 'none'",
@@ -53,7 +53,7 @@ export function createRunnerContentSecurityPolicy(origin: string): string {
   ].join("; ");
 }
 
-export type CodeLabRuntimeId = "python" | "javascript" | "typescript";
+export type CodeLabRuntimeId = "python" | "javascript" | "typescript" | "java";
 export type CodeLabOutputStream = "stdout" | "stderr";
 export type CodeLabErrorCategory = "syntax" | "transpile" | "runtime" | "runtime-load" | "protocol" | "input";
 
@@ -91,7 +91,7 @@ export function validateCodeLabRunRequest(value: unknown): CodeLabRunRequest {
   if (candidate.kind !== "run" || typeof candidate.requestId !== "string" || !candidate.requestId.trim() || candidate.requestId.length > 128) {
     throw new CodeLabProtocolError("The run request is missing a valid request ID.");
   }
-  if (candidate.languageId !== "python" && candidate.languageId !== "javascript" && candidate.languageId !== "typescript") {
+  if (candidate.languageId !== "python" && candidate.languageId !== "javascript" && candidate.languageId !== "typescript" && candidate.languageId !== "java") {
     throw new CodeLabProtocolError("This language has no local execution runtime.");
   }
   if (typeof candidate.code !== "string" || typeof candidate.stdin !== "string") {

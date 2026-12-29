@@ -1,10 +1,11 @@
 let current='overview';
 const resources=['memberships','registrations','events','team','contact','content'];
-const titles={overview:'Overview',users:'Users',memberships:'Membership applications',registrations:'Event registrations',events:'Events',team:'Team members',contact:'Contact messages',content:'Website content',media:'Media library',gallery:'Gallery',submissions:'Submissions','recycle-bin':'Recycle Bin',activity:'Activity Log',settings:'Settings',workspace:'Workspace',drafts:'My drafts',sessions:'My devices'};
+const titles={overview:'Overview',users:'Users',members:'Members',memberships:'Membership applications',registrations:'Event registrations',events:'Events',team:'Team members',contact:'Contact messages',content:'Website content',media:'Media library',gallery:'Gallery',submissions:'Submissions','recycle-bin':'Recycle Bin',activity:'Activity Log',settings:'Settings',workspace:'Workspace',drafts:'My drafts',sessions:'My devices'};
 const contentResources=['events','team','content'];
 const submissionResources=['memberships','registrations','contact'];
 const recordKinds={memberships:'membership',registrations:'registration',events:'event',team:'team',contact:'contact',content:'content'};
-const statusActions={membership:{reviewing:'Review',selected:'Select',not_selected:'Not selected'},registration:{approved:'Approve',rejected:'Reject'},contact:{read:'Mark read',replied:'Mark replied'},event:{draft:'Save draft',published:'Publish',completed:'Complete',cancelled:'Cancel'},team:{draft:'Save draft',published:'Publish',archived:'Archive'},content:{draft:'Save draft',published:'Publish',archived:'Archive'}};
+const statusActions={membership:{reviewing:'Review',selected:'Select',not_selected:'Not selected',approved:'Approve and add member',rejected:'Reject'},registration:{approved:'Approve',rejected:'Reject'},contact:{read:'Mark read',new:'Mark unread'},event:{draft:'Save draft',published:'Publish',completed:'Complete',cancelled:'Cancel'},team:{draft:'Save draft',published:'Publish',archived:'Archive'},content:{draft:'Save draft',published:'Publish',archived:'Archive'}};
+const statusFilters={...statusActions,contact:{new:'New',read:'Read',replied:'Replied'}};
 const readPermission={membership:'submissions:read',registration:'submissions:read',contact:'submissions:read',event:'events:read',team:'team:manage',content:'content:read'};
 const updatePermission={membership:'submissions:moderate',registration:'submissions:moderate',contact:'submissions:moderate',event:'events:update',team:'team:manage',content:'content:update'};
 const deletePermission={membership:'submissions:delete',registration:'submissions:delete',contact:'submissions:delete',event:'events:delete',team:'team:manage',content:'content:delete'};
@@ -26,6 +27,7 @@ function buildNav(){
   }else{
     if(can('overview:read'))entries.push(['overview','Overview','overview:read']);
     if(principal.is_super_admin)entries.push(['users','Users',null]);
+    if(can('members:view'))entries.push(['members','Members','members:view']);
     if(can(readPermission.event))entries.push(['events',titles.events,'events:read']);
     if(can(readPermission.team))entries.push(['team',titles.team,'team:manage']);
     if(can(readPermission.content))entries.push(['content',titles.content,'content:read']);
@@ -44,11 +46,12 @@ function table(rows){
   if(!rows.length)return '<p class="empty-state">No records to display yet.</p>';
   return `<div class="table-scroll"><table class="record-table"><thead><tr><th>Reference</th><th>Type</th><th>Name</th><th>Email</th><th>Status</th><th>Created</th><th>Actions</th></tr></thead><tbody>${rows.map(row=>{
     const kind=row.kind||recordKinds[current]||'';const actions=statusActions[kind]||{};const update=can(updatePermission[kind]);const deleteAllowed=can(deletePermission[kind]);
-    const statusButtons=update?Object.entries(actions).filter(([status])=>status!==row.status&&(status!=='published'||can('content:publish')||kind!=='content')).map(([status,label])=>`<button type="button" class="table-action" data-id="${escapeHtml(row.id)}" data-status="${status}">${label}</button>`).join(''):'';
+    const statusButtons=update?Object.entries(actions).filter(([status])=>status!==row.status&&(status!=='published'||can('content:publish')||kind!=='content')&&(status!=='approved'||kind!=='membership'||can('members:create'))).map(([status,label])=>`<button type="button" class="table-action" data-id="${escapeHtml(row.id)}" data-status="${status}">${label}</button>`).join(''):'';
     const editButton=update?`<button type="button" class="secondary" data-edit-record="${escapeHtml(row.id)}">Edit</button>`:'';
     const deleteButton=deleteAllowed?`<button type="button" class="danger-button" data-delete="${escapeHtml(row.id)}">Delete</button>`:'';
     const versionButton=principal?.is_super_admin&&['event','team','content'].includes(kind)&&resources.includes(current)?`<button type="button" class="secondary" data-version-record="${escapeHtml(row.reference)}">Versions</button>`:'';
-    return `<tr><td>${escapeHtml(row.reference||row.id)}</td><td>${escapeHtml(kind)}</td><td>${escapeHtml(row.name||'')}</td><td>${escapeHtml(row.email||'')}</td><td>${escapeHtml(row.status||'')}</td><td>${escapeHtml(row.created_at||'')}</td><td><div class="actions">${editButton}${versionButton}${statusButtons}${deleteButton}</div></td></tr>`;
+    const conversationButton=kind==='contact'&&can(readPermission.contact)?`<button type="button" class="secondary" data-contact-conversation="${escapeHtml(row.id)}">Open conversation</button>`:'';
+    return `<tr><td>${escapeHtml(row.reference||row.id)}</td><td>${escapeHtml(kind)}</td><td>${escapeHtml(row.name||'')}</td><td>${escapeHtml(row.email||'')}</td><td>${escapeHtml(row.status||'')}</td><td>${escapeHtml(row.created_at||'')}</td><td><div class="actions">${conversationButton}${editButton}${versionButton}${statusButtons}${deleteButton}</div></td></tr>`;
   }).join('')}</tbody></table></div>`;
 }
 function resourceTabs(group){
@@ -68,7 +71,7 @@ async function loadRecords(resource){
   const content=document.querySelector('#content'),state=pageState(resource),kind=recordKinds[resource];
   if(!kind||!can(readPermission[kind]))throw new Error('You do not have permission to view this section.');
   content.innerHTML='<div class="loading-state" role="status">Loading records…</div>';content.setAttribute('aria-busy','true');
-  const controls=`${resourceTabs(adminNavGroup(resource))}<div class="toolbar record-list-controls"><label>Search records<input type="search" data-record-search="${resource}" data-admin-search="${resource}" maxlength="120" value="${escapeHtml(state.search)}" placeholder="Name, email, or reference"></label><label>Filter by status<select data-record-status="${resource}"><option value="">All statuses</option>${Object.keys(statusActions[kind]||{}).map(status=>`<option value="${status}"${state.status===status?' selected':''}>${status.replaceAll('_',' ')}</option>`).join('')}</select></label></div><div class="record-results" aria-live="polite" aria-busy="true"></div>`;
+  const controls=`${resourceTabs(adminNavGroup(resource))}<div class="toolbar record-list-controls"><label>Search records<input type="search" data-record-search="${resource}" data-admin-search="${resource}" maxlength="120" value="${escapeHtml(state.search)}" placeholder="Name, email, or reference"></label><label>Filter by status<select data-record-status="${resource}"><option value="">All statuses</option>${Object.entries(statusFilters[kind]||{}).map(([status,label])=>`<option value="${status}"${state.status===status?' selected':''}>${escapeHtml(label)}</option>`).join('')}</select></label></div><div class="record-results" aria-live="polite" aria-busy="true"></div>`;
   content.innerHTML=`${controls}${renderRecordComposer(resource)}<div class="record-editor-host"></div><div class="record-history-host"></div><div class="record-results" aria-live="polite" aria-busy="true"></div>`;
   const resultHost=content.querySelector('.record-results');
   content.querySelector('[data-record-search]')?.addEventListener('input',event=>{state.search=event.target.value;state.page=1;clearTimeout(searchTimer);searchTimer=setTimeout(()=>{if(current===resource)loadRecords(resource);},280);});
@@ -80,6 +83,7 @@ async function loadRecords(resource){
     if(current!==resource||requestedState.page!==state.page||requestedState.search!==state.search||requestedState.status!==state.status)return;
     if(state.page>lastPage){state.page=lastPage;return loadRecords(resource);}
     resultHost.innerHTML=result.items.length?table(result.items):`<p class="record-empty-state empty-state">${state.search.trim()||state.status?'No records match these filters.':'No records to display yet.'}</p>`;
+    resultHost.querySelectorAll('[data-contact-conversation]').forEach(button=>button.addEventListener('click',()=>showContactConversation(button.dataset.contactConversation)));
     const pager=document.createElement('div');pager.className='toolbar record-pagination';const label=document.createElement('span');label.textContent=`${result.total} records · page ${result.page} of ${lastPage}`;const controls=document.createElement('div');controls.className='actions';
     const previous=document.createElement('button');previous.type='button';previous.className='secondary';previous.textContent='Previous';previous.disabled=result.page<=1;previous.dataset.pageStep='-1';
     const next=document.createElement('button');next.type='button';next.className='secondary';next.textContent='Next';next.disabled=result.page>=lastPage;next.dataset.pageStep='1';controls.append(previous,next);pager.append(label,controls);resultHost.append(pager);
@@ -104,6 +108,32 @@ async function loadRecords(resource){
   }catch(error){if(error.name==='AbortError')return;resultHost.innerHTML=`<section class="record-load-error" role="alert"><p>${escapeHtml(error.message)}</p><button class="secondary" type="button" data-record-retry="${resource}">Try again</button></section>`;resultHost.querySelector('button')?.addEventListener('click',()=>loadRecords(resource));}
   finally{if(recordRequestControllers.get(resource)===requestController){recordRequestControllers.delete(resource);if(current===resource&&requestedState.page===state.page&&requestedState.search===state.search&&requestedState.status===state.status){content.setAttribute('aria-busy','false');resultHost.setAttribute('aria-busy','false');}}}
 }
+async function showContactConversation(id){
+  const host=document.querySelector('.record-history-host');if(!host)return;
+  host.innerHTML='<section class="panel loading-state" role="status">Loading contact conversation…</section>';
+  try{
+    const conversation=await req(`/api/admin/records/${encodeURIComponent(id)}/replies`),message=conversation.message;
+    const panel=document.createElement('section');panel.className='panel contact-conversation';
+    panel.innerHTML=`<div class="section-heading"><div><span class="eyebrow">CONTACT INBOX</span><h3>${escapeHtml(message.subject||'Contact message')}</h3></div><button type="button" class="secondary" data-contact-refresh>Refresh</button></div><p><strong>${escapeHtml(message.name)}</strong> · <a href="mailto:${escapeHtml(message.email)}">${escapeHtml(message.email)}</a> · ${escapeHtml(new Date(message.created_at).toLocaleString())}</p><p class="contact-message-content">${escapeHtml(message.body)}</p><p class="muted">Message status: ${escapeHtml(message.status)}</p><div class="contact-replies">${conversation.replies.map(reply=>`<article class="account-card"><p>${escapeHtml(reply.author)} · ${escapeHtml(new Date(reply.created_at).toLocaleString())}</p><p class="contact-message-content">${escapeHtml(reply.body)}</p><p>Delivery: <strong>${escapeHtml(reply.delivery_status)}</strong>${reply.delivery_attempts?` · ${reply.delivery_attempts} attempt(s)`:''}${reply.delivery_error?` · ${escapeHtml(reply.delivery_error)}`:''}</p>${reply.delivered_at?`<p class="muted">Accepted by email provider ${escapeHtml(new Date(reply.delivered_at).toLocaleString())}</p>`:''}${reply.delivery_status==='failed'&&can(updatePermission.contact)?`<button type="button" class="secondary" data-retry-contact-reply="${escapeHtml(reply.id)}">Retry delivery</button>`:''}</article>`).join('')}</div>${can(updatePermission.contact)?'<form class="account-form" data-contact-reply-form><label>Reply<textarea name="body" rows="5" maxlength="5000" required></textarea></label><p class="error" role="alert"></p><button type="submit">Save and send reply</button></form>':''}`;
+    panel.querySelector('[data-contact-refresh]').addEventListener('click',()=>showContactConversation(id));
+    panel.querySelector('[data-contact-reply-form]')?.addEventListener('submit',async event=>{
+      event.preventDefault();const form=event.currentTarget,button=form.querySelector('button[type="submit"]'),error=form.querySelector('[role="alert"]');
+      button.disabled=true;error.textContent='';
+      try{
+        await req(`/api/admin/records/${encodeURIComponent(id)}/replies`,{method:'POST',headers:{'X-CSRF-Token':csrf()},body:JSON.stringify({body:form.elements.namedItem('body').value})});
+        showToast('Reply saved and queued for email delivery.');await showContactConversation(id);
+      }catch(problem){if(problem.status===503){showToast(problem.message);await showContactConversation(id);}else error.textContent=problem.message;}
+      finally{button.disabled=false;}
+    });
+    panel.querySelectorAll('[data-retry-contact-reply]').forEach(button=>button.addEventListener('click',async()=>{
+      button.disabled=true;
+      try{await req(`/api/admin/contact-replies/${encodeURIComponent(button.dataset.retryContactReply)}/retry`,{method:'POST',headers:{'X-CSRF-Token':csrf()}});showToast('Reply queued for another delivery attempt.');}
+      catch(error){showToast(error.message);}
+      await showContactConversation(id);
+    }));
+    host.replaceChildren(panel);panel.scrollIntoView({block:'nearest',behavior:'smooth'});
+  }catch(error){host.innerHTML=`<section class="record-load-error" role="alert">${escapeHtml(error.message)}</section>`;}
+}
 async function showRecordVersions(id){
   const host=document.querySelector('.record-history-host');if(!host)return;host.innerHTML='<section class="panel loading-state" role="status">Loading version history…</section>';
   try{const versions=await req(`/api/super-admin/content/record/${id}/versions`);const panel=document.createElement('section');panel.className='panel';const heading=document.createElement('div');heading.className='section-heading';const title=document.createElement('h3');title.textContent='Version history';const close=document.createElement('button');close.type='button';close.className='secondary';close.textContent='Close';close.addEventListener('click',()=>host.replaceChildren());heading.append(title,close);panel.append(heading);if(!versions.length){const empty=document.createElement('p');empty.className='empty-state';empty.textContent='No saved versions yet.';panel.append(empty);}for(const version of versions){const card=document.createElement('article');card.className='account-card';const summary=document.createElement('p');summary.textContent=`Version ${version.version} · ${new Date(version.created_at).toLocaleString()} · ${version.edited_by}`;const restore=document.createElement('button');restore.type='button';restore.className='secondary';restore.textContent='Restore this version';restore.addEventListener('click',async()=>{if(!window.confirm(`Restore version ${version.version} as the live record?`))return;try{await req(`/api/super-admin/content/record/${id}/versions/${version.version}/restore`,{method:'POST',headers:{'X-CSRF-Token':csrf()}});showToast('Version restored.');await loadRecords(current);}catch(error){showToast(error.message);}});card.append(summary,restore);panel.append(card);}host.replaceChildren(panel);panel.scrollIntoView({block:'nearest',behavior:'smooth'});}
@@ -122,7 +152,8 @@ async function editRecord(resource,id,row){
 async function updateRecordStatus(button){
   const id=button.dataset.id,status=button.dataset.status;if(!id||button.disabled)return;
   if(status==='published'&&!window.confirm('Publish this content to the public website now?'))return;
-  button.disabled=true;try{await req(`/api/admin/records/${id}`,{method:'PATCH',headers:{'X-CSRF-Token':csrf()},body:JSON.stringify({status})});showToast(status==='published'?'Content published.':'Status updated.');await loadRecords(current);}catch(error){button.disabled=false;showToast(error.message);}
+  if(current==='memberships'&&status==='approved'&&!window.confirm('Approve this application and create or link its member profile?'))return;
+  button.disabled=true;try{if(current==='memberships'&&status==='approved'){const result=await req(`/api/admin/applications/${id}/approve`,{method:'POST',headers:{'X-CSRF-Token':csrf()}});showToast(result.already_linked?'Application is already linked to a member.':'Application approved and member profile linked.');}else{await req(`/api/admin/records/${id}`,{method:'PATCH',headers:{'X-CSRF-Token':csrf()},body:JSON.stringify({status})});showToast(status==='published'?'Content published.':'Status updated.');}await loadRecords(current);}catch(error){button.disabled=false;showToast(error.message);}
 }
 async function deleteRecord(button){
   const id=button.dataset.delete;if(!id||button.disabled)return;
@@ -165,12 +196,52 @@ async function loadMemberDrafts(){
   });
   await refresh();
 }
+async function loadMembers(){
+  if(!can('members:view'))throw new Error('You do not have permission to view members.');
+  const content=document.querySelector('#content'),state=pageState('members');
+  content.innerHTML=`<section class="panel"><div class="section-heading"><div><span class="eyebrow">MEMBERSHIP DIRECTORY</span><h3>Member profiles</h3></div><div class="actions"><button type="button" class="secondary" data-member-export>Export CSV</button></div></div><div class="toolbar record-list-controls"><label>Search members<input type="search" data-member-search maxlength="120" value="${escapeHtml(state.search)}" placeholder="Name, email, or reference"></label><label>Membership status<select data-member-status><option value="">All statuses</option>${['active','inactive','suspended'].map(status=>`<option value="${status}"${state.status===status?' selected':''}>${status}</option>`).join('')}</select></label></div><div data-member-list aria-live="polite" aria-busy="true"></div></section>${can('members:create')?`<section class="panel"><h3>Add member</h3><form class="account-form" data-member-create><div class="form-grid"><label>Full name<input name="full_name" maxlength="160" minlength="2" required></label><label>Email<input name="email" type="email" maxlength="254" required></label><label>Phone<input name="phone" type="tel" maxlength="30"></label><label>Category<input name="category" maxlength="64" value="student" required></label><label>Department<input name="department" maxlength="120"></label><label>Class<input name="class_name" maxlength="80"></label><label>Section<input name="section" maxlength="80"></label><label>Stream<input name="stream" maxlength="80"></label><label>Joining date<input name="joining_date" type="date"></label><label>Status<select name="status"><option value="active">Active</option><option value="inactive">Inactive</option><option value="suspended">Suspended</option></select></label></div><label>Internal notes<textarea name="notes" rows="3" maxlength="2000"></textarea></label><p class="error" role="alert"></p><button type="submit">Add member</button></form></section>`:''}${can('members:create')?`<section class="panel"><h3>Import members</h3><p class="muted">CSV needs <code>full_name,email</code>; optional headers: phone, category, department, class, section, stream, joining_date, status, notes. Maximum 1,000 rows and 2 MB.</p><form class="account-form" data-member-import><label>CSV file<input name="file" type="file" accept=".csv,text/csv" required></label><p class="error" role="alert"></p><button type="submit">Import CSV</button></form></section>`:''}<div data-member-editor></div>`;
+  const list=content.querySelector('[data-member-list]');
+  const params=new URLSearchParams({page:String(state.page),page_size:'50'});if(state.search.trim())params.set('search',state.search.trim());if(state.status)params.set('status',state.status);
+  const loadList=async()=>{
+    list.setAttribute('aria-busy','true');list.innerHTML='<p class="loading-state" role="status">Loading members…</p>';
+    try{
+      const result=await req(`/api/admin/records/member?${params}`);
+      if(current!=='members')return;
+      const rows=result.items.map(member=>`<tr><td>${escapeHtml(member.reference)}</td><td>${escapeHtml(member.name)}</td><td>${escapeHtml(member.email)}</td><td>${escapeHtml(member.data?.category||'')}</td><td>${escapeHtml(member.status)}</td><td>${escapeHtml(member.data?.joining_date||member.created_at?.slice(0,10)||'')}</td><td>${can('members:update')?`<button type="button" class="secondary" data-member-edit="${escapeHtml(member.id)}">Edit</button>`:''}${can('members:delete')?` <button type="button" class="danger-button" data-member-delete="${escapeHtml(member.id)}">Move to Recycle Bin</button>`:''}</td></tr>`).join('');
+      list.innerHTML=rows?`<div class="table-scroll"><table class="record-table"><thead><tr><th>Reference</th><th>Name</th><th>Email</th><th>Category</th><th>Status</th><th>Joined</th><th>Actions</th></tr></thead><tbody>${rows}</tbody></table></div>`:'<p class="empty-state">No member profiles match these filters.</p>';
+      const pager=document.createElement('div');pager.className='toolbar record-pagination';const label=document.createElement('span');label.textContent=`${result.total} members · page ${result.page} of ${Math.max(1,Math.ceil(result.total/result.page_size))}`;pager.append(label);
+      if(result.page>1){const previous=document.createElement('button');previous.type='button';previous.className='secondary';previous.textContent='Previous';previous.addEventListener('click',()=>{state.page--;loadMembers();});pager.append(previous);}
+      if(result.page*result.page_size<result.total){const next=document.createElement('button');next.type='button';next.className='secondary';next.textContent='Next';next.addEventListener('click',()=>{state.page++;loadMembers();});pager.append(next);}
+      list.append(pager);
+      list.querySelectorAll('[data-member-edit]').forEach(button=>button.addEventListener('click',()=>editMember(button.dataset.memberEdit)));
+      list.querySelectorAll('[data-member-delete]').forEach(button=>button.addEventListener('click',async()=>{if(!window.confirm('Move this member profile to the Recycle Bin?'))return;button.disabled=true;try{await req(`/api/admin/records/${button.dataset.memberDelete}`,{method:'DELETE',headers:{'X-CSRF-Token':csrf()}});showToast('Member moved to Recycle Bin.');await loadMembers();}catch(error){button.disabled=false;showToast(error.message);}}));
+    }catch(error){list.innerHTML=`<section class="record-load-error" role="alert">${escapeHtml(error.message)}</section>`;}
+    finally{list.setAttribute('aria-busy','false');}
+  };
+  const editMember=async id=>{
+    const host=content.querySelector('[data-member-editor]');
+    try{
+      const result=await req(`/api/admin/records/member?page=1&page_size=100`),member=result.items.find(item=>String(item.id)===String(id));if(!member)throw new Error('Member is no longer available.');
+      host.innerHTML=`<section class="panel"><h3>Edit ${escapeHtml(member.name)}</h3><form class="account-form" data-member-update><div class="form-grid"><label>Full name<input name="full_name" maxlength="160" minlength="2" required></label><label>Email<input name="email" type="email" maxlength="254" required></label><label>Phone<input name="phone" maxlength="30"></label><label>Category<input name="category" maxlength="64" required></label><label>Department<input name="department" maxlength="120"></label><label>Class<input name="class_name" maxlength="80"></label><label>Section<input name="section" maxlength="80"></label><label>Stream<input name="stream" maxlength="80"></label><label>Joining date<input name="joining_date" type="date"></label><label>Status<select name="status"><option value="active">Active</option><option value="inactive">Inactive</option><option value="suspended">Suspended</option></select></label></div><label>Internal notes<textarea name="notes" rows="3" maxlength="2000"></textarea></label><p class="error" role="alert"></p><div class="actions"><button type="submit">Save changes</button><button type="button" class="secondary" data-member-cancel>Cancel</button></div></form></section>`;
+      const form=host.querySelector('form'),data=member.data||{};for(const [field,value] of Object.entries({full_name:member.name,email:member.email,phone:data.phone,category:data.category||'student',department:data.department,class_name:data.class,section:data.section,stream:data.stream,joining_date:data.joining_date,status:member.status,notes:data.notes})){const input=form.elements.namedItem(field);if(input)input.value=value||'';}
+      form.addEventListener('submit',async event=>{event.preventDefault();const button=form.querySelector('button[type="submit"]'),error=form.querySelector('[role="alert"]');button.disabled=true;error.textContent='';const values=Object.fromEntries(new FormData(form));if(!values.joining_date)delete values.joining_date;try{await req(`/api/admin/members/${member.id}`,{method:'PATCH',headers:{'X-CSRF-Token':csrf()},body:JSON.stringify(values)});showToast('Member profile updated.');host.replaceChildren();await loadMembers();}catch(problem){error.textContent=problem.message;button.disabled=false;}});
+      host.querySelector('[data-member-cancel]').addEventListener('click',()=>host.replaceChildren());host.scrollIntoView({block:'nearest',behavior:'smooth'});
+    }catch(error){showToast(error.message);}
+  };
+  content.querySelector('[data-member-search]')?.addEventListener('input',event=>{state.search=event.target.value;state.page=1;clearTimeout(searchTimer);searchTimer=setTimeout(()=>{if(current==='members')loadMembers();},280);});
+  content.querySelector('[data-member-status]')?.addEventListener('change',event=>{state.status=event.target.value;state.page=1;loadMembers();});
+  content.querySelector('[data-member-export]')?.addEventListener('click',async event=>{const button=event.currentTarget;button.disabled=true;try{const link=await req('/api/admin/export/member/signed-link',{method:'POST',headers:{'X-CSRF-Token':csrf()}});window.location.assign(window.apiUrl(link.url));}catch(error){showToast(error.message);button.disabled=false;}});
+  content.querySelector('[data-member-create]')?.addEventListener('submit',async event=>{event.preventDefault();const form=event.currentTarget,button=form.querySelector('button[type="submit"]'),error=form.querySelector('[role="alert"]'),values=Object.fromEntries(new FormData(form));if(!values.joining_date)delete values.joining_date;button.disabled=true;error.textContent='';try{await req('/api/admin/members',{method:'POST',headers:{'X-CSRF-Token':csrf()},body:JSON.stringify(values)});form.reset();form.elements.namedItem('category').value='student';showToast('Member profile created.');state.page=1;await loadMembers();}catch(problem){error.textContent=problem.message;}finally{button.disabled=false;}});
+  content.querySelector('[data-member-import]')?.addEventListener('submit',async event=>{event.preventDefault();const form=event.currentTarget,button=form.querySelector('button[type="submit"]'),error=form.querySelector('[role="alert"]'),file=form.elements.namedItem('file').files[0];if(!file)return;const data=new FormData();data.append('file',file);button.disabled=true;error.textContent='';try{const result=await req('/api/admin/members/import',{method:'POST',headers:{'X-CSRF-Token':csrf()},body:data});showToast(`${result.imported} member profiles imported.`);form.reset();await loadMembers();}catch(problem){error.textContent=problem.message;}finally{button.disabled=false;}});
+  await loadList();
+}
 async function load(key){
   for(const controller of recordRequestControllers.values())controller.abort();recordRequestControllers.clear();
   current=key;buildNav();const heading=document.querySelector('#heading');heading.textContent=pageTitle(key);const content=document.querySelector('#content');content.setAttribute('aria-busy','true');
   try{
     if(key==='overview'){if(principal.role==='member')await loadMemberWorkspace();else await loadOverview();}
     else if(key==='users'){if(!principal.is_super_admin)throw new Error('Super Admin access required.');await AdminUsers.render(content);}
+    else if(key==='members')await loadMembers();
     else if(key==='sessions')await AdminSessions.render(content);
     else if(key==='media')await AdminMedia.render(content);
     else if(key==='gallery')await AdminGallery.render(content);

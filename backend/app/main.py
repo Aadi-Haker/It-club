@@ -22,14 +22,14 @@ from starlette.middleware.gzip import GZipMiddleware
 from argon2 import PasswordHasher
 from argon2.exceptions import VerificationError
 from itsdangerous import URLSafeTimedSerializer, BadSignature, SignatureExpired
-from pydantic import BaseModel, ConfigDict, EmailStr, Field, StrictBool
+from pydantic import BaseModel, ConfigDict, EmailStr, Field, StrictBool, ValidationError
 from redis import Redis
 from redis.exceptions import RedisError
 from sqlalchemy import create_engine, select, func, delete, or_, event, update
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import sessionmaker, Session
 from sqlalchemy.orm.attributes import set_committed_value
-from .models import AdminSession, Audit, AuditChainHead, BackupRun, Base, ContentVersion, GalleryAlbum, GalleryPhoto, MemberDraft, MembershipEmailGuard, PasswordResetToken, RbacAccount, RecycleBinItem, Record, RegistrationEmailGuard, SiteSettings
+from .models import AdminSession, Audit, AuditChainHead, BackupRun, Base, ContentVersion, GalleryAlbum, GalleryPhoto, MemberDraft, MemberEmailGuard, MembershipEmailGuard, MessageReply, PasswordResetToken, RbacAccount, RecycleBinItem, Record, RegistrationEmailGuard, SiteSettings
 from .audit_chain import AUDIT_CHAIN_GENESIS, audit_entry_hash, audit_timestamp_text, canonical_audit_entry, redact_audit_detail
 from .gallery_images import GalleryImageError, MAX_GALLERY_UPLOAD_BYTES, process_gallery_image
 from .ghost_terminal_session import create_ghost_terminal_router
@@ -139,7 +139,8 @@ RUBY_ASSET_PREFIX='assets/vendor/ruby/3.4-wasm-wasi/2.11.1/'
 RUBY_WASI_ASSET_PREFIX='assets/vendor/ruby/wasm-wasi/2.11.1/'
 WASI_SHIM_ASSET_PREFIX='assets/vendor/browser-wasi-shim/0.4.2/'
 PHP_CLI_WASM_ASSET_PREFIX='assets/vendor/php-cli-wasm/0.2.0/'
-STATIC_ASSET_SUFFIXES={'.avif','.cjs','.css','.csv','.eot','.gif','.ico','.jpeg','.jpg','.js','.json','.mjs','.mp3','.mp4','.otf','.pdf','.png','.svg','.ttf','.txt','.wasm','.webm','.webmanifest','.webp','.woff','.woff2','.xml'}
+JAVA_WASM_ASSET_PREFIX='assets/vendor/java-wasm/0.1.0/'
+STATIC_ASSET_SUFFIXES={'.avif','.bin','.cjs','.css','.csv','.eot','.gif','.ico','.jpeg','.jpg','.js','.json','.mjs','.mp3','.mp4','.otf','.pdf','.png','.svg','.ttf','.txt','.wasm','.webm','.webmanifest','.webp','.woff','.woff2','.xml'}
 
 class PublicAssetCompressionMiddleware:
     def __init__(self,app,minimum_size=500):
@@ -334,7 +335,7 @@ def db():
     s=SessionLocal()
     try: yield s
     finally: s.close()
-PRIVATE_RECORD_KINDS={'membership','registration','contact'}
+PRIVATE_RECORD_KINDS={'membership','registration','contact','member'}
 def record_aad(record,field):
     return f'itclub-record-v1:{record.public_id}:{field}'
 def record_plaintext_values(record):
@@ -379,11 +380,25 @@ def decrypt_private_record_on_load(record,_context):
 @event.listens_for(Record,'refresh')
 def decrypt_private_record_on_refresh(record,_context,_attrs):
     decrypt_private_record_on_load(record,_context)
+def decrypt_private_reply(reply):
+    if not reply.body_ciphertext: return
+    if kms_client is None: raise HTTPException(503,'Protected records are temporarily unavailable.')
+    try: body=kms_client.decrypt(reply.body_ciphertext['body'],f'itclub-contact-reply-v1:{reply.public_id}:body')
+    except (KmsUnavailable,KeyError,TypeError,ValueError):
+        raise HTTPException(503,'Protected records are temporarily unavailable.') from None
+    set_committed_value(reply,'body',body)
+@event.listens_for(MessageReply,'load')
+def decrypt_private_reply_on_load(reply,_context):
+    decrypt_private_reply(reply)
+@event.listens_for(MessageReply,'refresh')
+def decrypt_private_reply_on_refresh(reply,_context,_attrs):
+    decrypt_private_reply(reply)
 @event.listens_for(Session,'before_flush')
 def encrypt_private_records_before_flush(session,_flush_context,_instances):
     if not PII_FIELD_ENCRYPTION_ENABLED: return
     pending={record for record in session.new.union(session.dirty) if isinstance(record,Record) and record.kind in PRIVATE_RECORD_KINDS}
-    if not pending: return
+    replies={reply for reply in session.new.union(session.dirty) if isinstance(reply,MessageReply)}
+    if not pending and not replies: return
     values_by_object=session.info.setdefault('encrypted_record_values',{})
     for record in pending:
         values=record_plaintext_values(record)
@@ -397,10 +412,23 @@ def encrypt_private_records_before_flush(session,_flush_context,_instances):
             record.name=''
             record.email=''
             record.payload={}
+    if replies and kms_client is None: raise HTTPException(503,'Protected records are temporarily unavailable.')
+    encrypted_replies=session.info.setdefault('encrypted_reply_bodies',{})
+    for reply in replies:
+        if not reply.public_id: reply.public_id=secrets.token_hex(16).upper()
+        try:
+            ciphertext=kms_client.encrypt(reply.body,f'itclub-contact-reply-v1:{reply.public_id}:body')
+        except KmsUnavailable:
+            raise HTTPException(503,'Protected records are temporarily unavailable.') from None
+        encrypted_replies[id(reply)]=(reply,reply.body)
+        reply.body_ciphertext={'body':ciphertext}
+        if PII_FIELD_ENCRYPTION_ERASE_PLAINTEXT: reply.body=''
 @event.listens_for(Session,'after_flush_postexec')
 def restore_private_values_after_flush(session,_flush_context):
     for record,values in session.info.pop('encrypted_record_values',{}).values():
         for field,value in values.items(): set_committed_value(record,field,value)
+    for reply,body in session.info.pop('encrypted_reply_bodies',{}).values():
+        set_committed_value(reply,'body',body)
 def audit_actor(account_id):
     return 'super_admin' if account_id is None else f'account:{account_id}'
 _audit_source=ContextVar('itclub_audit_source',default='')
@@ -498,6 +526,7 @@ ADMIN_PERMISSION_OPTIONS=frozenset({
     'events:read','events:create','events:update','events:delete',
     'submissions:read','submissions:moderate','submissions:delete','media:read','media:upload','media:delete',
     'gallery:read','gallery:upload','gallery:edit','gallery:delete','gallery:publish',
+    'members:view','members:create','members:update','members:delete',
 })
 ADMIN_DEFAULT_PERMISSIONS=frozenset({
     'overview:read','content:read','content:create','content:update',
@@ -586,6 +615,10 @@ def public_site_file(site_path):
         vendor_prefix=PHP_CLI_WASM_ASSET_PREFIX
         vendor_roots=('assets/vendor/php-cli-wasm/0.2.0','frontend/node_modules/php-cli-wasm')
         vendor_suffixes={'.data','.js','.json','.mjs','.wasm'}
+    elif site_path.startswith(JAVA_WASM_ASSET_PREFIX):
+        vendor_prefix=JAVA_WASM_ASSET_PREFIX
+        vendor_roots=('assets/vendor/java-wasm/0.1.0',)
+        vendor_suffixes={'.bin','.js','.wasm'}
     if vendor_prefix:
         vendor_relative=PurePosixPath(site_path[len(vendor_prefix):])
         if (not vendor_relative.parts or any(part in {'','..','.'} or part.startswith('.') for part in vendor_relative.parts)
@@ -710,6 +743,7 @@ GALLERY_IMAGE_PROCESS_SLOTS=BoundedSemaphore(2)
 MAX_API_REQUEST_BYTES=64*1024
 MAX_PUBLIC_FORM_REQUEST_BYTES=16*1024
 MAX_LOGIN_REQUEST_BYTES=4*1024
+MAX_MEMBER_IMPORT_BYTES=2*1024*1024
 
 def scan_uploaded_content(data,max_bytes):
     if not UPLOAD_SCANNING_ENABLED: return
@@ -724,11 +758,12 @@ class MediaRequestSizeLimitMiddleware:
         path=scope.get('path','')
         is_gallery_upload=bool(re.fullmatch(r'/api/admin/gallery/albums/\d+/photos',path))
         is_media_upload=path=='/api/admin/media'
-        if scope['type']!='http' or scope['method']!='POST' or not (is_media_upload or is_gallery_upload):
+        is_member_import=path=='/api/admin/members/import'
+        if scope['type']!='http' or scope['method']!='POST' or not (is_media_upload or is_gallery_upload or is_member_import):
             await self.app(scope,receive,send)
             return
-        maximum_bytes=MAX_MEDIA_REQUEST_BYTES if is_media_upload else MAX_GALLERY_REQUEST_BYTES
-        maximum_message='Maximum upload size is 5 MB per file.' if is_media_upload else 'A gallery upload may contain at most 10 images of 5 MB each.'
+        maximum_bytes=MAX_MEDIA_REQUEST_BYTES if is_media_upload else MAX_GALLERY_REQUEST_BYTES if is_gallery_upload else MAX_MEMBER_IMPORT_BYTES
+        maximum_message='Maximum upload size is 5 MB per file.' if is_media_upload else 'A gallery upload may contain at most 10 images of 5 MB each.' if is_gallery_upload else 'Member CSV upload exceeds 2 MB.'
 
         content_lengths=[value for name,value in scope.get('headers',[]) if name.lower()==b'content-length']
         if len(content_lengths)>1 or (content_lengths and not re.fullmatch(rb'[0-9]+',content_lengths[0])):
@@ -774,7 +809,8 @@ class ApiRequestSizeLimitMiddleware:
 
     async def __call__(self, scope, receive, send):
         is_gallery_upload=bool(re.fullmatch(r'/api/admin/gallery/albums/\d+/photos',scope.get('path','')))
-        if scope['type']!='http' or scope['method'] not in {'POST','PATCH','PUT'} or not scope['path'].startswith('/api/') or scope['path']=='/api/admin/media' or is_gallery_upload:
+        is_member_import=scope.get('path')=='/api/admin/members/import'
+        if scope['type']!='http' or scope['method'] not in {'POST','PATCH','PUT'} or not scope['path'].startswith('/api/') or scope['path']=='/api/admin/media' or is_gallery_upload or is_member_import:
             await self.app(scope,receive,send)
             return
 
@@ -1014,6 +1050,31 @@ class PasswordResetRedeem(StrictRequestModel): token:str=Field(min_length=40,max
 class AuditSelection(StrictRequestModel): ids:Optional[list[int]]=Field(default=None,max_length=500)
 class EmptyRecycleBinInput(StrictRequestModel): confirmation:str=Field(min_length=1,max_length=32)
 class MemberDraftInput(StrictRequestModel): title:str=Field(min_length=1,max_length=160); data:dict=Field(default_factory=dict)
+class ContactReplyInput(StrictRequestModel): body:str=Field(min_length=1,max_length=5000)
+class MemberProfileInput(StrictRequestModel):
+    full_name:str=Field(min_length=2,max_length=160)
+    email:EmailStr
+    phone:str=Field(default='',max_length=30)
+    category:str=Field(default='student',min_length=1,max_length=64)
+    department:str=Field(default='',max_length=120)
+    class_name:str=Field(default='',max_length=80)
+    section:str=Field(default='',max_length=80)
+    stream:str=Field(default='',max_length=80)
+    joining_date:Optional[date]=None
+    status:Literal['active','inactive','suspended']='active'
+    notes:str=Field(default='',max_length=2000)
+class MemberProfileUpdate(StrictRequestModel):
+    full_name:Optional[str]=Field(default=None,min_length=2,max_length=160)
+    email:Optional[EmailStr]=None
+    phone:Optional[str]=Field(default=None,max_length=30)
+    category:Optional[str]=Field(default=None,min_length=1,max_length=64)
+    department:Optional[str]=Field(default=None,max_length=120)
+    class_name:Optional[str]=Field(default=None,max_length=80)
+    section:Optional[str]=Field(default=None,max_length=80)
+    stream:Optional[str]=Field(default=None,max_length=80)
+    joining_date:Optional[date]=None
+    status:Optional[Literal['active','inactive','suspended']]=None
+    notes:Optional[str]=Field(default=None,max_length=2000)
 class Submission(StrictRequestModel):
     name:str=Field(min_length=2,max_length=160); email:EmailStr; consent:StrictBool; data:dict=Field(default_factory=dict); website:Optional[str]=Field(default='',max_length=200)
 class SelectionCheck(StrictRequestModel):
@@ -1796,6 +1857,10 @@ def purge_recycle_item(s,item):
                 if isinstance(event_id,str) and event_id and email:
                     guard=s.get(RegistrationEmailGuard,{'email_normalized':email_lookup_value(email),'event_public_id':event_id})
                     if guard: s.delete(guard)
+            if record.kind=='member' and email:
+                guard=s.get(MemberEmailGuard,email_lookup_value(email))
+                if guard: s.delete(guard)
+            s.execute(delete(MessageReply).where(MessageReply.record_id==record.id))
             s.execute(delete(ContentVersion).where(ContentVersion.item_type=='record',ContentVersion.item_id.in_([str(record.id),record.public_id])))
             s.delete(record)
     elif item_type=='draft':
@@ -1967,6 +2032,7 @@ RECORD_DATA_FIELDS={
     'event':{'date','description','summary','location','registration_open','image','order','email','url','link'},
     'team':{'role','bio','group','image','order','email','url','link'},
     'content':{'slug','title','summary','description','announcement','message','image','email','url','link'},
+    'member':{'phone','category','department','class','section','stream','joining_date','notes','image'},
 }
 
 def validate_allowed_payload(data,allowed,message):
@@ -1990,6 +2056,23 @@ def validate_submission_data(kind,data,allow_internal=False):
             if field in data and not isinstance(data[field],str):
                 raise HTTPException(422,'Event ID is invalid.')
     if kind=='registration': data.pop('event',None)
+    return data
+
+def validate_member_profile_data(data):
+    allowed={'phone','category','department','class','section','stream','joining_date','notes','image'}
+    data=validate_allowed_payload(data,allowed,'Member profile contains unsupported fields.')
+    limits={'phone':30,'category':64,'department':120,'class':80,'section':80,'stream':80,'joining_date':10,'notes':2000}
+    for key,value in data.items():
+        if not isinstance(value,str) or len(value)>limits[key] or '\x00' in value:
+            raise HTTPException(422,f'Member {key.replace("_"," ")} is invalid or too long.')
+        data[key]=value.strip()
+    phone=data.get('phone','')
+    if phone and (re.search(r'[^0-9+().\-\s]',phone) or not 7<=len(re.sub(r'\D','',phone))<=15):
+        raise HTTPException(422,'Member phone number is invalid.')
+    if 'joining_date' in data and data['joining_date']:
+        try: date.fromisoformat(data['joining_date'])
+        except ValueError: raise HTTPException(422,'Member joining date must use YYYY-MM-DD.') from None
+    if 'image' in data: data['image']=validate_public_media_reference(data['image'])
     return data
 
 def validate_member_draft_data(data):
@@ -2723,28 +2806,216 @@ def restore_content_version(item_type:str,item_id:str,version:int,request:Reques
     audit(s,audit_actor(user.account_id),'restore',resource,item_id,role=user.role,page='/admin/settings')
     return {'restored':True,'version':version}
 
-MANAGED_RECORD_KINDS=('membership','registration','contact','event','team','content')
+MANAGED_RECORD_KINDS=('membership','registration','contact','event','team','content','member')
 RECORD_READ_PERMISSION={
     'membership':'submissions:read','registration':'submissions:read','contact':'submissions:read',
     'event':'events:read','content':'content:read','team':'team:manage',
+    'member':'members:view',
 }
-RECORD_CREATE_PERMISSION={'event':'events:create','content':'content:create','team':'team:manage'}
+RECORD_CREATE_PERMISSION={'event':'events:create','content':'content:create','team':'team:manage','member':'members:create'}
 RECORD_UPDATE_PERMISSION={
     'membership':'submissions:moderate','registration':'submissions:moderate','contact':'submissions:moderate',
     'event':'events:update','content':'content:update','team':'team:manage',
+    'member':'members:update',
 }
 RECORD_DELETE_PERMISSION={
     'membership':'submissions:delete','registration':'submissions:delete','contact':'submissions:delete',
     'event':'events:delete','content':'content:delete','team':'team:manage',
+    'member':'members:delete',
 }
 RECORD_STATUS_ALLOWLISTS={
-    'membership':frozenset({'new','reviewing','selected','not_selected'}),
+    'membership':frozenset({'new','reviewing','selected','not_selected','approved','rejected'}),
     'registration':frozenset({'new','approved','rejected'}),
     'contact':frozenset({'new','read','replied'}),
     'event':frozenset({'draft','published','completed','cancelled'}),
     'team':frozenset({'draft','published','archived'}),
     'content':frozenset({'draft','published','archived'}),
+    'member':frozenset({'active','inactive','suspended'}),
 }
+MEMBER_CSV_HEADERS={'full_name','email','phone','category','department','class','section','stream','joining_date','status','notes'}
+
+def member_profile_payload(profile):
+    data={
+        'phone':profile.phone,'category':profile.category,'department':profile.department,
+        'class':profile.class_name,'section':profile.section,'stream':profile.stream,'notes':profile.notes,
+    }
+    if profile.joining_date: data['joining_date']=profile.joining_date.isoformat()
+    return validate_member_profile_data(data)
+
+def find_member_by_email(s,email,email_key=None):
+    email_key=email_key or email_lookup_value(email)
+    if PII_FIELD_ENCRYPTION_ENABLED:
+        return s.scalar(select(Record).where(Record.kind=='member',Record.email_lookup_hmac==email_key).limit(1))
+    return s.scalar(select(Record).where(Record.kind=='member',func.lower(Record.email)==email.casefold()).limit(1))
+
+def create_member_record(s,profile,user,email_key=None):
+    email=str(profile.email).strip().casefold()
+    email_key=email_key or email_lookup_value(email)
+    existing=find_member_by_email(s,email,email_key)
+    if existing:
+        if existing.deleted_at is not None: raise HTTPException(409,'A deleted member with this email must be restored before reuse.')
+        raise HTTPException(409,'A member with this email already exists.')
+    record=Record(kind='member',status=profile.status,name=profile.full_name.strip(),email=email,
+                  payload=member_profile_payload(profile))
+    s.add(MemberEmailGuard(email_key=email_key))
+    s.add(record)
+    return record
+
+@app.post('/api/admin/members',status_code=201)
+def create_member(body:MemberProfileInput,request:Request,user:Principal=Depends(current_admin),s:Session=Depends(db)):
+    csrf(request);require_permission(user,'members:create')
+    email=str(body.email).strip().casefold()
+    try:
+        record=create_member_record(s,body,user)
+        s.flush()
+        audit(s,audit_actor(user.account_id),'create','member',record.public_id,role=user.role,page='/admin/members',commit=False)
+        s.commit();s.refresh(record)
+    except IntegrityError:
+        s.rollback()
+        raise HTTPException(409,'A member with this email already exists.') from None
+    return serialize(record)
+
+@app.post('/api/admin/members/import')
+async def import_members(request:Request,file:UploadFile=File(...),user:Principal=Depends(current_admin),s:Session=Depends(db)):
+    csrf(request);require_permission(user,'members:create')
+    if not file.filename or Path(file.filename).suffix.casefold()!='.csv':
+        raise HTTPException(415,'Upload a CSV file.')
+    if file.content_type not in {'text/csv','application/vnd.ms-excel','application/octet-stream'}:
+        raise HTTPException(415,'Upload a CSV file.')
+    raw=await file.read(MAX_MEMBER_IMPORT_BYTES+1)
+    if len(raw)>MAX_MEMBER_IMPORT_BYTES: raise HTTPException(413,'Member CSV upload exceeds 2 MB.')
+    try: content=raw.decode('utf-8-sig')
+    except UnicodeDecodeError: raise HTTPException(422,'CSV must use UTF-8 encoding.') from None
+    try:
+        reader=csv.DictReader(io.StringIO(content,newline=''))
+        headers=reader.fieldnames or []
+        if len(headers)!=len(set(headers)) or not {'full_name','email'}.issubset(headers) or set(headers)-MEMBER_CSV_HEADERS:
+            raise HTTPException(422,'CSV headers must include full_name and email and use only supported member fields.')
+        profiles=[]
+        email_keys=set()
+        for row_number,row in enumerate(reader,start=2):
+            if row_number>1001: raise HTTPException(422,'CSV may contain at most 1000 members.')
+            if row is None or None in row: raise HTTPException(422,f'CSV row {row_number} has an invalid number of columns.')
+            values={key:(value or '').strip() for key,value in row.items()}
+            if not any(values.values()): continue
+            if values.get('joining_date')=='': values['joining_date']=None
+            values['class_name']=values.pop('class','')
+            if values.get('status')=='': values.pop('status')
+            try: profile=MemberProfileInput(**values)
+            except ValidationError: raise HTTPException(422,f'CSV row {row_number} contains invalid member data.') from None
+            email=str(profile.email).strip().casefold()
+            email_key=email_lookup_value(email)
+            if email_key in email_keys: raise HTTPException(422,f'CSV row {row_number} duplicates an email in this file.')
+            email_keys.add(email_key)
+            profiles.append((profile,email,email_key))
+    except csv.Error:
+        raise HTTPException(422,'CSV file is malformed.') from None
+    if not profiles: raise HTTPException(422,'CSV contains no member records.')
+    existing_keys=set(s.scalars(select(MemberEmailGuard.email_key).where(MemberEmailGuard.email_key.in_(email_keys))).all())
+    if existing_keys: raise HTTPException(409,'One or more CSV emails already belong to a member.')
+    records=[]
+    try:
+        for profile,email,email_key in profiles:
+            records.append(create_member_record(s,profile,user,email_key))
+        s.flush()
+        audit(s,audit_actor(user.account_id),'import','member',str(len(records)),
+              json.dumps({'count':len(records)},separators=(',',':')),role=user.role,page='/admin/members',commit=False)
+        s.commit()
+        for record in records: s.refresh(record)
+    except IntegrityError:
+        s.rollback()
+        raise HTTPException(409,'A member email was added by another request. No CSV rows were imported.') from None
+    return {'imported':len(records),'members':[serialize(record) for record in records]}
+
+@app.patch('/api/admin/members/{member_id}')
+def update_member(member_id:int,body:MemberProfileUpdate,request:Request,user:Principal=Depends(current_admin),s:Session=Depends(db)):
+    csrf(request);require_permission(user,'members:update')
+    record=s.get(Record,member_id)
+    if not record or record.kind!='member' or record.deleted_at is not None: raise HTTPException(404,'Member not found')
+    fields=provided_fields(body)
+    if not fields: raise HTTPException(422,'At least one member field must be provided.')
+    old_email=record.email.strip().casefold()
+    next_email=str(body.email).strip().casefold() if 'email' in fields and body.email is not None else old_email
+    old_key=email_lookup_value(old_email)
+    next_key=email_lookup_value(next_email)
+    if next_key!=old_key:
+        if s.get(MemberEmailGuard,next_key) or find_member_by_email(s,next_email,next_key):
+            raise HTTPException(409,'A member with this email already exists.')
+        s.add(MemberEmailGuard(email_key=next_key))
+        old_guard=s.get(MemberEmailGuard,old_key)
+        if old_guard: s.delete(old_guard)
+        record.email=next_email
+    if 'full_name' in fields:
+        if body.full_name is None: raise HTTPException(422,'Member name cannot be empty.')
+        record.name=body.full_name.strip()
+    if 'status' in fields:
+        if body.status is None: raise HTTPException(422,'Member status cannot be empty.')
+        record.status=body.status
+    data=dict(record.payload) if isinstance(record.payload,dict) else {}
+    data_fields={'phone':'phone','category':'category','department':'department','class_name':'class',
+                 'section':'section','stream':'stream','joining_date':'joining_date','notes':'notes'}
+    for field,key in data_fields.items():
+        if field in fields:
+            value=getattr(body,field)
+            if field=='joining_date': data[key]=value.isoformat() if value else ''
+            elif value is None: raise HTTPException(422,f'Member {field.replace("_"," ")} cannot be null.')
+            else: data[key]=value
+    record.payload=validate_member_profile_data(data)
+    record.updated_at=datetime.now(timezone.utc)
+    try:
+        s.commit()
+    except IntegrityError:
+        s.rollback()
+        raise HTTPException(409,'A member with this email already exists.') from None
+    audit(s,audit_actor(user.account_id),'update','member',record.public_id,
+          json.dumps({'fields':sorted(fields)},separators=(',',':')),role=user.role,page='/admin/members')
+    return serialize(record)
+
+@app.post('/api/admin/applications/{application_id}/approve')
+def approve_membership_application(application_id:int,request:Request,user:Principal=Depends(current_admin),s:Session=Depends(db)):
+    csrf(request);require_permission(user,'submissions:moderate');require_permission(user,'members:create')
+    application=s.get(Record,application_id)
+    if not application or application.kind!='membership' or application.deleted_at is not None:
+        raise HTTPException(404,'Membership application not found')
+    if application.status=='rejected': raise HTTPException(409,'A rejected application cannot be approved without review.')
+    if application.linked_member_id:
+        member=s.get(Record,application.linked_member_id)
+        if member and member.kind=='member':
+            return {'application':serialize(application),'member':serialize(member),'already_linked':True}
+        raise HTTPException(409,'The linked member record is unavailable.')
+    email=application.email.strip().casefold()
+    email_key=email_lookup_value(email)
+    member=find_member_by_email(s,email,email_key)
+    if member and member.deleted_at is not None:
+        raise HTTPException(409,'A deleted member with this email must be restored before linking.')
+    member_created=member is None
+    if member_created:
+        application_data=application.payload if isinstance(application.payload,dict) else {}
+        profile=MemberProfileInput(
+            full_name=application.name,email=email,phone=application_data.get('phone',''),
+            category=application_data.get('interest','student'),department='',
+            class_name=application_data.get('class',''),section=application_data.get('section',''),
+            stream=application_data.get('stream',''),joining_date=application.created_at.date(),
+            status='active',notes='',
+        )
+        try:
+            member=create_member_record(s,profile,user,email_key)
+            s.flush()
+        except IntegrityError:
+            s.rollback()
+            raise HTTPException(409,'A member with this email was created concurrently. Review the member record before retrying.') from None
+    linked=s.scalar(select(Record.id).where(Record.kind=='membership',Record.linked_member_id==member.id,Record.id!=application.id))
+    if linked is not None: raise HTTPException(409,'This member is already linked to another application.')
+    application.linked_member_id=member.id
+    application.status='approved'
+    application.updated_at=datetime.now(timezone.utc)
+    audit(s,audit_actor(user.account_id),'approve','membership',application.public_id,role=user.role,page='/admin/memberships',commit=False)
+    audit(s,audit_actor(user.account_id),'create' if member_created else 'link','member',member.public_id,role=user.role,page='/admin/members',commit=False)
+    try: s.commit()
+    except IntegrityError:
+        s.rollback()
+        raise HTTPException(409,'The application or member was updated concurrently. Refresh and retry.') from None
+    return {'application':serialize(application),'member':serialize(member),'already_linked':False}
 
 @app.get('/api/admin/overview')
 def overview(user:Principal=Depends(current_admin),s:Session=Depends(db)):
@@ -2757,7 +3028,84 @@ def overview(user:Principal=Depends(current_admin),s:Session=Depends(db)):
     latest=s.scalars(select(Record).where(Record.kind.in_(visible_kinds),Record.deleted_at.is_(None)).order_by(Record.created_at.desc()).limit(8)).all() if visible_kinds else []
     audit(s,audit_actor(user.account_id),'read','admin_overview',','.join(visible_kinds),role=user.role,page='/admin')
     return {'counts':counts,'recent':[serialize(r) for r in latest]}
-def serialize(r): return {'id':r.id,'reference':r.public_id,'kind':r.kind,'status':r.status,'name':r.name,'email':r.email,'data':r.payload,'created_at':r.created_at.isoformat()}
+def serialize(r): return {'id':r.id,'reference':r.public_id,'kind':r.kind,'status':r.status,'name':r.name,'email':r.email,'data':r.payload,'linked_member_id':r.linked_member_id,'created_at':r.created_at.isoformat()}
+
+def serialize_contact_reply(reply):
+    return {
+        'id':reply.id,'reference':reply.public_id,'author':reply.author,'body':reply.body,
+        'delivery_status':reply.delivery_status,'delivery_attempts':reply.delivery_attempts,
+        'delivery_error':reply.delivery_error,'delivered_at':reply.delivered_at.isoformat() if reply.delivered_at else None,
+        'created_at':reply.created_at.isoformat(),
+    }
+
+def enqueue_contact_reply(reply,s):
+    if not os.getenv('CELERY_BROKER_URL','').strip():
+        reply.delivery_status='failed'
+        reply.delivery_error='QueueNotConfigured'
+        s.commit()
+        return False
+    try:
+        from .contact_mail_tasks import deliver_contact_reply
+        deliver_contact_reply.delay(reply.id)
+    except Exception as error:
+        reply.delivery_status='failed'
+        reply.delivery_error=type(error).__name__[:64]
+        s.commit()
+        log_event('contact_reply_queue_failed',level=40,reply_id=reply.public_id,error_type=type(error).__name__)
+        return False
+    return True
+
+@app.get('/api/admin/records/{record_id}/replies')
+def list_contact_replies(record_id:int,user:Principal=Depends(current_admin),s:Session=Depends(db)):
+    require_permission(user,'submissions:read')
+    record=s.get(Record,record_id)
+    if not record or record.kind!='contact' or record.deleted_at is not None: raise HTTPException(404,'Contact message not found')
+    replies=s.scalars(select(MessageReply).where(MessageReply.record_id==record.id).order_by(MessageReply.created_at,MessageReply.id)).all()
+    audit(s,audit_actor(user.account_id),'read','contact_replies',record.public_id,role=user.role,page='/admin/inbox')
+    return {
+        'message':{'reference':record.public_id,'name':record.name,'email':record.email,
+                   'subject':(record.payload or {}).get('subject',''),'body':(record.payload or {}).get('message',''),
+                   'status':record.status,'created_at':record.created_at.isoformat()},
+        'replies':[serialize_contact_reply(reply) for reply in replies],
+    }
+
+@app.post('/api/admin/records/{record_id}/replies',status_code=202)
+def create_contact_reply(record_id:int,body:ContactReplyInput,request:Request,user:Principal=Depends(current_admin),s:Session=Depends(db)):
+    csrf(request)
+    require_permission(user,'submissions:moderate')
+    record=s.get(Record,record_id)
+    if not record or record.kind!='contact' or record.deleted_at is not None: raise HTTPException(404,'Contact message not found')
+    text=body.body.strip()
+    if not text: raise HTTPException(422,'Reply cannot be blank.')
+    reply=MessageReply(record_id=record.id,author=user.username,body=text,delivery_status='pending')
+    s.add(reply)
+    s.flush()
+    audit(s,audit_actor(user.account_id),'reply','contact',record.public_id,role=user.role,page='/admin/inbox',commit=False)
+    s.commit()
+    s.refresh(reply)
+    queued=enqueue_contact_reply(reply,s)
+    if not queued:
+        raise HTTPException(503,'Reply saved, but email delivery could not be queued. Retry it from the conversation.')
+    return serialize_contact_reply(reply)
+
+@app.post('/api/admin/contact-replies/{reply_id}/retry',status_code=202)
+def retry_contact_reply(reply_id:int,request:Request,user:Principal=Depends(current_admin),s:Session=Depends(db)):
+    csrf(request)
+    require_permission(user,'submissions:moderate')
+    reply=s.get(MessageReply,reply_id)
+    if not reply: raise HTTPException(404,'Contact reply not found')
+    record=s.get(Record,reply.record_id)
+    if not record or record.kind!='contact' or record.deleted_at is not None: raise HTTPException(404,'Contact message not found')
+    if reply.delivery_status!='failed': raise HTTPException(409,'Only failed replies can be retried.')
+    reply.delivery_status='pending'
+    reply.delivery_error=None
+    s.commit()
+    queued=enqueue_contact_reply(reply,s)
+    if not queued:
+        raise HTTPException(503,'Reply remains saved, but email delivery could not be queued.')
+    audit(s,audit_actor(user.account_id),'retry_delivery','contact_reply',reply.public_id,role=user.role,page='/admin/inbox')
+    return serialize_contact_reply(reply)
+
 @app.get('/api/admin/records/{kind}')
 def list_records(kind:str,page:int=Query(default=1,ge=1,le=100000),page_size:int=Query(default=50,ge=1,le=100),search:Optional[str]=Query(default=None,max_length=120),status:Optional[str]=Query(default=None,max_length=32),user:Principal=Depends(current_admin),s:Session=Depends(db)):
     if kind not in MANAGED_RECORD_KINDS: raise HTTPException(404,'Unknown resource')
@@ -2822,12 +3170,14 @@ def update_record(record_id:int,body:UpdateRecord,request:Request,user:Principal
     old_status=r.status
     if body.status is not None:
         if body.status not in RECORD_STATUS_ALLOWLISTS.get(r.kind,frozenset()): raise HTTPException(422,'Invalid status for this resource')
+        if r.kind=='membership' and body.status=='approved':
+            raise HTTPException(409,'Use the application approval workflow to create or link its member profile.')
         if r.kind=='content' and body.status=='published': require_permission(user,'content:publish')
         r.status=body.status
     if body.name is not None:
         r.name=body.name.strip()
     if body.data is not None:
-        updated_payload=validate_public_content_data(r.kind,body.data) if r.kind in RECORD_DATA_FIELDS else validate_submission_data(r.kind,body.data,allow_internal=True)
+        updated_payload=validate_public_content_data(r.kind,body.data) if r.kind in RECORD_DATA_FIELDS and r.kind!='member' else validate_member_profile_data(body.data) if r.kind=='member' else validate_submission_data(r.kind,body.data,allow_internal=True)
         if r.kind=='registration':
             previous_payload=r.payload if isinstance(r.payload,dict) else {}
             if updated_payload.get('event_id')!=previous_payload.get('event_id'):
@@ -3612,10 +3962,10 @@ async def security_headers(request:Request,call_next):
         response.headers['Cross-Origin-Resource-Policy']='cross-origin'
     elif request.url.path=='/code-runner.js' or request.url.path.startswith(('/assets/vendor/pyodide/','/assets/vendor/sqljs/')):
         response.headers['Cross-Origin-Resource-Policy']='cross-origin'
-    elif request.url.path.startswith(('/assets/vendor/typescript/',f'/{WEBR_ASSET_PREFIX}',f'/{RUBY_ASSET_PREFIX}',f'/{RUBY_WASI_ASSET_PREFIX}',f'/{WASI_SHIM_ASSET_PREFIX}',f'/{PHP_CLI_WASM_ASSET_PREFIX}')):
+    elif request.url.path.startswith(('/assets/vendor/typescript/',f'/{WEBR_ASSET_PREFIX}',f'/{RUBY_ASSET_PREFIX}',f'/{RUBY_WASI_ASSET_PREFIX}',f'/{WASI_SHIM_ASSET_PREFIX}',f'/{PHP_CLI_WASM_ASSET_PREFIX}',f'/{JAVA_WASM_ASSET_PREFIX}')):
         response.headers['Cross-Origin-Resource-Policy']='same-origin'
     content_type=response.headers.get('content-type','')
-    if request.url.path in {'/code-lab-worker.js',f'/{WEBR_ASSET_PREFIX}dist/webr-worker.js'}:
+    if request.url.path in {'/code-lab-worker.js',f'/{WEBR_ASSET_PREFIX}dist/webr-worker.js',f'/{JAVA_WASM_ASSET_PREFIX}worker-java.js'}:
         response.headers['Content-Security-Policy']=code_lab_worker_content_security_policy(str(request.base_url))
         response.headers['Cross-Origin-Resource-Policy']='same-origin'
         response.headers['Cross-Origin-Embedder-Policy']='require-corp'

@@ -72,6 +72,67 @@ function createTerminalInput(runId, buffer) {
   };
 }
 
+async function runJava(data) {
+  const { write, state } = createOutputWriter(data.runId);
+  const workerUrl = new URL("worker-java.js", data.javaBaseUrl).href;
+  const javaWorker = new Worker(workerUrl, { name: `itclub-java-${data.runId}` });
+  try {
+    await new Promise((resolve, reject) => {
+      let initialized = false;
+      javaWorker.onmessage = ({ data: message }) => {
+        if (message?.type === "progress") {
+          send(data.runId, { kind: "runtime-loading" });
+          return;
+        }
+        if (message?.type === "init-error") {
+          reject(new Error(String(message.error || "Java runtime failed to initialize.")));
+          return;
+        }
+        if (message?.type === "initialized" && !initialized) {
+          initialized = true;
+          resolve();
+        }
+      };
+      javaWorker.onerror = (event) => reject(new Error(event.message || "The Java WebAssembly runtime failed."));
+      javaWorker.postMessage({
+        cmd: "init",
+        baseUrl: data.javaTeavmBaseUrl,
+        persistFiles: false,
+        platform: "posix",
+      });
+    });
+    send(data.runId, { kind: "runtime-ready" });
+    const result = await new Promise((resolve, reject) => {
+      javaWorker.onmessage = ({ data: message }) => {
+        if (message?.type === "progress") return;
+        if (message?.type === "result") resolve(message);
+        else if (message?.type === "init-error") reject(new Error(String(message.error || "Java execution failed.")));
+      };
+      javaWorker.onerror = (event) => reject(new Error(event.message || "The Java WebAssembly runtime failed."));
+      javaWorker.postMessage({
+        cmd: "run",
+        source: data.code,
+        input: "",
+        mainClass: "Main",
+        platform: "posix",
+      });
+    });
+    if (!result.ok) {
+      const detail = String(result.stderr || result.error || "Java compilation or execution failed.");
+      const diagnostic = Array.isArray(result.diagnostics) && result.diagnostics.length
+        ? result.diagnostics.join("\n")
+        : "";
+      send(data.runId, { kind: "error", text: [detail, diagnostic].filter(Boolean).join("\n") });
+      return;
+    }
+    if (result.stdout) write(result.stdout);
+    if (result.stderr) write(result.stderr);
+    if (state.length < MAX_OUTPUT_CHARACTERS) send(data.runId, { kind: "complete" });
+  } finally {
+    javaWorker.terminate();
+  }
+}
+
 async function runPython(data) {
   const { write, state } = createOutputWriter(data.runId);
   importScripts(new URL("pyodide.js", data.pyodideBaseUrl).href);
@@ -356,6 +417,7 @@ self.onmessage = async ({ data }) => {
     else if (data.language === "javascript") await runJavaScript(data);
     else if (data.language === "sql") await runSql(data);
     else if (data.language === "typescript") await runTypeScript(data);
+    else if (data.language === "java") await runJava(data);
     else if (data.language === "php") await runPhp(data);
     else if (data.language === "r") await runR(data);
     else if (data.language === "ruby") await runRuby(data);

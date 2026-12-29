@@ -48,7 +48,7 @@ if schedule_setting=='true':
     except ValueError: raise RuntimeError('BACKUP_RETENTION_DAYS must be between 1 and 3650.')
     if not 1<=retention_days<=3650: raise RuntimeError('BACKUP_RETENTION_DAYS must be between 1 and 3650.')
 
-celery_app=Celery('itclub',broker=broker_url,include=['app.backup_tasks','app.retention_tasks'])
+celery_app=Celery('itclub',broker=broker_url,include=['app.backup_tasks','app.retention_tasks','app.contact_mail_tasks'])
 init_telemetry(os.getenv('OTEL_SERVICE_NAME','itclub-worker'))
 instrument_celery()
 celery_app.conf.update(

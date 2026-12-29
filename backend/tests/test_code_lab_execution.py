@@ -85,6 +85,20 @@ def test_docker_command_works_when_event_loop_cannot_spawn_subprocesses(monkeypa
     assert result == ("29.10.2", None)
 
 
+def test_container_runner_explains_unsupported_windows_event_loop(monkeypatch):
+    monkeypatch.setattr(code_lab_execution.shutil, "which", lambda _: "docker")
+
+    async def unsupported_async_subprocess(*args, **kwargs):
+        raise NotImplementedError
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", unsupported_async_subprocess)
+
+    result = asyncio.run(code_lab_execution._container_command("Java", "class Main {}", ""))
+
+    assert result["exit_code"] == 1
+    assert "start the API without Uvicorn --reload" in result["stderr"]
+
+
 def test_runtime_probe_reports_exceptions_instead_of_leaving_status_pending(monkeypatch):
     async def fail_to_start(*args, **kwargs):
         raise NotImplementedError("native subprocess API unavailable")

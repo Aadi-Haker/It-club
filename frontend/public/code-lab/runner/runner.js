@@ -54,7 +54,7 @@
   function isRunRequest(value) {
     if (!value || typeof value !== "object") return false;
     if (value.kind !== "run" || typeof value.requestId !== "string" || !value.requestId || value.requestId.length > 128) return false;
-    if (value.languageId !== "python" && value.languageId !== "javascript" && value.languageId !== "typescript") return false;
+    if (value.languageId !== "python" && value.languageId !== "javascript" && value.languageId !== "typescript" && value.languageId !== "java") return false;
     if (typeof value.code !== "string" || typeof value.stdin !== "string") return false;
     const encoder = new TextEncoder();
     return encoder.encode(value.code).byteLength <= MAX_SOURCE_BYTES && encoder.encode(value.stdin).byteLength <= MAX_INPUT_BYTES;
@@ -75,7 +75,9 @@
     const startedAt = performance.now();
     const workerPath = request.languageId === "python"
       ? "/code-lab/runner/workers/python-worker.js"
-      : "/code-lab/runner/workers/javascript-worker.js";
+      : request.languageId === "java"
+        ? "/code-lab/runner/workers/java-worker.js"
+        : "/code-lab/runner/workers/javascript-worker.js";
     const runState = { requestId: request.requestId, languageId: request.languageId, startedAt, worker: null, workerPort: null, workerUrl: "", watchdog: 0, outputCharacters: 0 };
     activeRun = runState;
     notify(`Starting ${request.languageId} in a browser Worker.`);
@@ -88,6 +90,8 @@
       if (request.languageId === "python" && warmPythonWorker) {
         runState.worker = warmPythonWorker;
         runState.workerUrl = warmPythonWorkerUrl;
+      } else if (request.languageId === "java") {
+        runState.worker = new Worker(workerPath, { name: `itclub-code-lab-${request.languageId}` });
       } else {
         const response = await fetch(workerPath, { cache: "force-cache", credentials: "omit" });
         if (!response.ok) throw new Error("The local browser worker asset could not be loaded.");
@@ -158,6 +162,7 @@
         code: request.code,
         stdin: request.stdin,
         pyodideBaseUrl: new URL(`/pyodide/${PYODIDE_VERSION}/`, window.location.href).href,
+        javaBaseUrl: new URL("/code-lab/java-wasm/0.1.0/", window.location.href).href,
         ...(request.languageId === "typescript" ? {
           typescriptUrl: new URL(`/typescript/${TYPESCRIPT_VERSION}/typescript.js`, window.location.href).href,
         } : {}),

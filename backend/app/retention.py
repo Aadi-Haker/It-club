@@ -3,7 +3,7 @@ from datetime import datetime, timedelta, timezone
 from sqlalchemy import delete, func, select
 from sqlalchemy.orm import Session
 
-from app.models import Audit, ContentVersion, IdempotencyRecord, MembershipEmailGuard, Record, RecycleBinItem, RegistrationEmailGuard
+from app.models import Audit, ContentVersion, IdempotencyRecord, MembershipEmailGuard, MessageReply, Record, RecycleBinItem, RegistrationEmailGuard
 
 
 PUBLIC_SUBMISSION_KINDS=('membership','registration','contact')
@@ -36,6 +36,7 @@ def purge_expired_public_submissions(session:Session,retention_days:int,now:date
 
     record_ids=[record.id for record in expired]
     public_ids=[record.public_id for record in expired]
+    session.execute(delete(MessageReply).where(MessageReply.record_id.in_(record_ids)))
     membership_emails={record.email.strip().casefold() for record in expired if record.kind=='membership' and record.email}
     registration_event_ids=set()
     for record in expired:

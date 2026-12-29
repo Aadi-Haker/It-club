@@ -216,6 +216,7 @@ class TestStaticSiteRouting:
             ("/assets/vendor/ruby/wasm-wasi/2.11.1/dist/esm/vm.js", b"RubyVM"),
             ("/assets/vendor/browser-wasi-shim/0.4.2/dist/index.js", b"WASI"),
             ("/assets/vendor/php-cli-wasm/0.2.0/PhpCliWeb.mjs", b"provideInput"),
+            ("/assets/vendor/java-wasm/0.1.0/worker-java.js", b"initialized"),
             ("/assets/vendor/licenses.txt", b"IT Club Code Lab browser runtime notices"),
         ):
             status, _, body = self.get(path)
@@ -227,6 +228,8 @@ class TestStaticSiteRouting:
         assert self.get("/assets/vendor/sqljs/sql-wasm.wasm")[2].startswith(b"\x00asm")
         assert self.get("/assets/vendor/webr/0.6.1/dist/R.wasm")[2].startswith(b"\x00asm")
         assert self.get("/assets/vendor/ruby/3.4-wasm-wasi/2.11.1/dist/ruby+stdlib.wasm")[2].startswith(b"\x00asm")
+        assert self.get("/assets/vendor/java-wasm/0.1.0/teavm/compiler.wasm")[2].startswith(b"\x00asm")
+        assert self.get("/assets/vendor/java-wasm/0.1.0/teavm/compile-classlib-teavm.bin")[0] == 200
         assert self.get("/assets/vendor/licenses/webr-0.6.1.txt")[2].startswith(b"# Software Licensing")
         assert self.get("/assets/vendor/webr/0.6.1/dist/webr-worker.js.map")[0] == 404
         with urlopen(f"{self.base_url}/code-lab-worker.js") as response:
@@ -244,6 +247,12 @@ class TestStaticSiteRouting:
             assert response.headers.get("Cross-Origin-Resource-Policy") == "same-origin"
             assert "script-src 'self' 'unsafe-eval' 'wasm-unsafe-eval'" in worker_policy
             assert f"{self.base_url}/assets/vendor/webr/0.6.1/" in worker_policy
+        with urlopen(f"{self.base_url}/assets/vendor/java-wasm/0.1.0/worker-java.js") as response:
+            worker_policy = response.headers.get("Content-Security-Policy", "")
+            assert response.headers.get("Cross-Origin-Resource-Policy") == "same-origin"
+            assert response.headers.get("Cross-Origin-Embedder-Policy") == "require-corp"
+            assert "script-src 'self' 'unsafe-eval' 'wasm-unsafe-eval'" in worker_policy
+            assert f"{self.base_url}/assets/vendor/java-wasm/0.1.0/" in worker_policy
         with urlopen(f"{self.base_url}/programs.html") as response:
             policy = response.headers.get("Content-Security-Policy", "")
             assert f"{self.base_url}/assets/vendor/php-cli-wasm/0.2.0/" not in policy
@@ -251,6 +260,8 @@ class TestStaticSiteRouting:
             with urlopen(f"{self.base_url}{path}") as response:
                 assert response.headers.get("Cross-Origin-Resource-Policy") == "cross-origin"
         with urlopen(f"{self.base_url}/assets/vendor/typescript/5.9.3/typescript.js") as response:
+            assert response.headers.get("Cross-Origin-Resource-Policy") == "same-origin"
+        with urlopen(f"{self.base_url}/assets/vendor/java-wasm/0.1.0/teavm/compiler.wasm") as response:
             assert response.headers.get("Cross-Origin-Resource-Policy") == "same-origin"
         for path in ("/programs.html", "/code-runner.html"):
             with urlopen(f"{self.base_url}{path}") as response:

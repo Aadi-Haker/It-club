@@ -173,9 +173,9 @@ describe("legacy Code Lab browser worker", () => {
   });
 
   it("keeps browser and container runtimes separate and removes the separate input field", () => {
-    expect(legacyScript).toContain('const localLanguages = new Set(["Python", "JavaScript", "HTML", "SQL"])');
-    expect(legacyScript).toContain('const browserLanguages = new Set(["Python", "JavaScript", "SQL"])');
-    expect(legacyScript).toContain('const containerLanguages = new Set(["Java", "C", "C++", "C#", "PHP", "Swift", "Kotlin", "TypeScript", "Go", "Rust", "Scala", "Dart", "R", "Ruby"])');
+    expect(legacyScript).toContain('const localLanguages = new Set(["Python", "JavaScript", "HTML", "SQL", "Java", "TypeScript", "PHP", "R", "Ruby"])');
+    expect(legacyScript).toContain('const browserLanguages = new Set(["Python", "JavaScript", "SQL", "Java", "TypeScript", "PHP", "R", "Ruby"])');
+    expect(legacyScript).toContain('const containerLanguages = new Set(["C", "C++", "C#", "Swift", "Kotlin", "Go", "Rust", "Scala", "Dart"])');
     expect(legacyScript).toContain("verifiedContainerLanguages.has(language)");
     expect(legacyScript).toContain("TYPESCRIPT_BASE_URL");
     expect(legacyScript).toContain("typescriptBaseUrl");

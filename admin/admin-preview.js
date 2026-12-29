@@ -827,10 +827,9 @@
   function setPreviewMessage(message) {
     if (message.type === "itclub-admin-preview-ready") {
       previewReady = true;
-      setPreviewStatus(drafts.size ? `${drafts.size} unpublished change${drafts.size === 1 ? "" : "s"} · private draft` : "No unpublished changes · showing the public version");
+      refreshDraftActions();
       const draft = draftForPreview();
-      if (draft) showDraftInPreview(draft);
-      else if ((current === "site-settings" || current === "settings") && originalSettings) {
+      if (!draft && (current === "site-settings" || current === "settings") && originalSettings) {
         postToPreview({ kind: "site-settings", settings: originalSettings, changedKeys: [], focusSection: "footer" });
         if (originalSiteContent) postToPreview({ kind: "site-content", content: originalSiteContent });
       }

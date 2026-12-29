@@ -312,7 +312,7 @@ memberModal?.addEventListener('click',e=>{if(e.target===memberModal){memberModal
 if (document.getElementById("codeEditor")) {
   window.ITCLUB_LEGACY_CODELAB_REPLACED = true;
   const legacyCodeLabScript = document.createElement("script");
-  legacyCodeLabScript.src = new URL("code-lab-legacy.js?v=code-lab-docker-v1", document.currentScript?.src || window.location.href).href;
+  legacyCodeLabScript.src = new URL("code-lab-legacy.js?v=code-lab-docker-v3", document.currentScript?.src || window.location.href).href;
   document.head.append(legacyCodeLabScript);
 }
 (function () {

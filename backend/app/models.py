@@ -21,15 +21,36 @@ class Record(Base):
     payload: Mapped[dict] = mapped_column(JSON, default=dict)
     personal_data_ciphertext: Mapped[Optional[dict]] = mapped_column(JSON, nullable=True, default=None)
     email_lookup_hmac: Mapped[Optional[str]] = mapped_column(String(254), nullable=True, default=None, index=True)
+    linked_member_id: Mapped[Optional[int]] = mapped_column(ForeignKey('records.id'), nullable=True, unique=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), onupdate=lambda: datetime.now(timezone.utc))
     deleted_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True, default=None, index=True)
     deleted_by: Mapped[Optional[str]] = mapped_column(String(120), nullable=True, default=None)
 
 
+class MessageReply(Base):
+    __tablename__ = 'message_replies'
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    public_id: Mapped[str] = mapped_column(String(40), unique=True, index=True, default=lambda: secrets.token_hex(16).upper())
+    record_id: Mapped[int] = mapped_column(ForeignKey('records.id'), index=True)
+    author: Mapped[str] = mapped_column(String(120))
+    body: Mapped[str] = mapped_column(Text, default='')
+    body_ciphertext: Mapped[Optional[dict]] = mapped_column(JSON, nullable=True, default=None)
+    delivery_status: Mapped[str] = mapped_column(String(16), default='pending', index=True)
+    delivery_attempts: Mapped[int] = mapped_column(Integer, default=0)
+    delivery_error: Mapped[Optional[str]] = mapped_column(String(64), nullable=True, default=None)
+    delivered_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), index=True)
+
+
 class MembershipEmailGuard(Base):
     __tablename__ = 'membership_email_guards'
     email_normalized: Mapped[str] = mapped_column(String(254), primary_key=True)
+
+
+class MemberEmailGuard(Base):
+    __tablename__ = 'member_email_guards'
+    email_key: Mapped[str] = mapped_column(String(254), primary_key=True)
 
 
 class RegistrationEmailGuard(Base):

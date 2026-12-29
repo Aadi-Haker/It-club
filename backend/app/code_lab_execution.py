@@ -188,6 +188,14 @@ async def _container_command(language, source, stdin_text="", websocket=None):
                     *build_container_arguments(language, cidfile, docker),
                     stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
                 )
+            except NotImplementedError:
+                return {
+                    "exit_code": 1,
+                    "stdout": "",
+                    "stderr": "The active asyncio event loop cannot launch Docker subprocesses. On Windows, start the API without Uvicorn --reload.",
+                    "timed_out": False,
+                    "output_limited": False,
+                }
             except OSError as error:
                 return {"exit_code": 1, "stdout": "", "stderr": f"Could not start Docker: {error}", "timed_out": False, "output_limited": False}
 

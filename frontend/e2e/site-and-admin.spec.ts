@@ -265,7 +265,12 @@ test("legacy Code Lab uses verified local runtimes and labels unavailable langua
   for (const language of ["Python", "JavaScript", "HTML", "SQL"]) {
     await expect(page.locator(`.language-card[data-language="${language}"]`)).toBeEnabled();
   }
-  for (const language of ["Java", "C", "C++", "C#", "PHP", "Swift", "Kotlin", "TypeScript", "Go", "Rust", "Scala", "Dart", "R", "Ruby"]) {
+  for (const language of ["Java", "TypeScript", "PHP", "R", "Ruby"]) {
+    const card = page.locator(`.language-card[data-language="${language}"]`);
+    await expect(card).toBeEnabled();
+    await expect(card).toContainText("Browser runtime included · runs locally");
+  }
+  for (const language of ["C", "C++", "C#", "Swift", "Kotlin", "Go", "Rust", "Scala", "Dart"]) {
     const card = page.locator(`.language-card[data-language="${language}"]`);
     await expect(card).toBeEnabled();
     if (await hasVerifiedDockerRuntime(language)) await expect(card).toContainText("Docker runtime ready");
@@ -362,49 +367,28 @@ test("legacy Code Lab uses verified local runtimes and labels unavailable langua
   await expect(status).toHaveText("CANCELLED");
 
   await page.locator('.language-card[data-language="TypeScript"]').click();
-  await setCode([
-    'const decoder = new TextDecoder();',
-    'let pendingInput = "";',
-    'async function readNumber(): Promise<number> {',
-    '  while (!pendingInput.includes("\\n")) {',
-    '    const buffer = new Uint8Array(1024);',
-    '    const count = await Deno.stdin.read(buffer);',
-    '    if (count === null) throw new Error("End of input");',
-    '    pendingInput += decoder.decode(buffer.subarray(0, count), { stream: true });',
-    '  }',
-    '  const end = pendingInput.indexOf("\\n");',
-    '  const line = pendingInput.slice(0, end);',
-    '  pendingInput = pendingInput.slice(end + 1);',
-    '  return Number(line.trim());',
-    '}',
-    'console.log("Hello, World!");',
-    'const values = [await readNumber(), await readNumber(), await readNumber()];',
-    'console.log("largest:", Math.max(...values));',
-  ].join("\n"));
+  await setCode('console.log("Hello, World!");\nconst values = [Number(input()), Number(input()), Number(input())];\nconsole.log("largest:", Math.max(...values));');
   await startRun();
-  if (await hasVerifiedDockerRuntime("TypeScript")) {
-    await expect(status).toHaveText("RUNNING IN DOCKER", { timeout: 30_000 });
-    await expect(terminalRows).toContainText("Hello, World!");
-    for (const value of ["12", "42", "8"]) await enterLine(value);
-    await expect(status).toHaveText("COMPLETED", { timeout: 30_000 });
-    await expect(terminalRows).toContainText("largest: 42");
-    await setCode("const broken: string = ;");
-    await startRun();
-    await expect(status).toHaveText("ERROR", { timeout: 30_000 });
-    await expect(terminalRows).toContainText(/SyntaxError|Expected expression/);
-    await setCode('throw new Error("TypeScript runtime failure");');
-    await startRun();
-    await expect(status).toHaveText("ERROR", { timeout: 30_000 });
-    await expect(terminalRows).toContainText("TypeScript runtime failure");
-    await setCode("while (true) {}");
-    await startRun();
-    await expect(status).toHaveText("RUNNING IN DOCKER", { timeout: 30_000 });
-    await page.locator("#codeRunCancel").click();
-    await expect(status).toHaveText("CANCELLED");
-  } else {
-    await expect(status).toHaveText("UNAVAILABLE");
-    await expect(terminalRows).toContainText("TypeScript is disabled until its pinned Docker image passes");
+  for (const value of ["12", "42", "8"]) {
+    await waitForInput();
+    await enterLine(value);
   }
+  await expect(status).toHaveText("COMPLETED");
+  await expect(terminalRows).toContainText("Hello, World!");
+  await expect(terminalRows).toContainText("largest: 42");
+  await setCode("const broken: string = ;");
+  await startRun();
+  await expect(status).toHaveText("ERROR");
+  await expect(terminalRows).toContainText("TypeScript transpilation failed");
+  await setCode('throw new Error("TypeScript runtime failure");');
+  await startRun();
+  await expect(status).toHaveText("ERROR");
+  await expect(terminalRows).toContainText("TypeScript runtime failure");
+  await setCode("while (true) {}");
+  await startRun();
+  await expect(status).toHaveText("RUNNING");
+  await page.locator("#codeRunCancel").click();
+  await expect(status).toHaveText("CANCELLED");
 
   await page.locator('.language-card[data-language="SQL"]').click();
   await setCode("CREATE TABLE students(name TEXT, score INTEGER); INSERT INTO students VALUES ('Ada', 99), ('Grace', 95); SELECT name, score FROM students ORDER BY score DESC;");
@@ -425,15 +409,10 @@ test("legacy Code Lab uses verified local runtimes and labels unavailable langua
   await expect(page.locator(".monaco-editor")).toBeVisible();
   await page.locator('.language-card[data-language="Java"]').click();
   await expect(page.locator("#editorLanguage")).toHaveText("Java");
-  await setCode('public class Main { public static void main(String[] args) { System.out.println("Java container runtime"); } }');
+  await setCode('public class Main { public static void main(String[] args) { System.out.println("Java browser runtime"); } }');
   await startRun();
-  if (await hasVerifiedDockerRuntime("Java")) {
-    await expect(status).toHaveText("COMPLETED", { timeout: 30_000 });
-    await expect(terminalRows).toContainText("Java container runtime");
-  } else {
-    await expect(status).toHaveText("UNAVAILABLE");
-    await expect(terminalRows).toContainText("Java is disabled until its pinned Docker image passes");
-  }
+  await expect(status).toHaveText("COMPLETED", { timeout: 120_000 });
+  await expect(terminalRows).toContainText("Java browser runtime");
   expect(compilerRequests).toEqual([]);
   expect(pageErrors).toEqual([]);
 });

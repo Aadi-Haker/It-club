@@ -53,6 +53,7 @@ async function refreshSession(){
 }
 
 window.req=req;
+window.apiUrl=path=>API+normalizeApiPath(path);
 window.csrf=csrf;
 window.escapeHtml=escapeHtml;
 window.newIdempotencyKey=newIdempotencyKey;

@@ -112,7 +112,7 @@ finally {
 
 $markerPath = Join-Path $markerDirectory "server-$selectedPort.json"
 New-Item -ItemType Directory -Path $markerDirectory -Force | Out-Null
-$arguments = @('-m', 'uvicorn', 'app.main:app', '--reload', '--host', '127.0.0.1', '--port', "$selectedPort", '--no-access-log')
+$arguments = @('-m', 'uvicorn', 'app.main:app', '--host', '127.0.0.1', '--port', "$selectedPort", '--no-access-log')
 $serverProcess = Start-Process -FilePath $venvPython -ArgumentList $arguments -WorkingDirectory $backendRoot -NoNewWindow -PassThru
 $marker = [ordered]@{
     backend_root = [System.IO.Path]::GetFullPath($backendRoot)

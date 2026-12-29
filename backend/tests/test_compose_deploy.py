@@ -59,6 +59,7 @@ def test_deploy_starts_scheduler_when_only_personal_data_retention_is_enabled(tm
     environment_file=tmp_path/'.env'
     environment_file.write_text('BACKUP_SCHEDULE_ENABLED=false\nRETENTION_SCHEDULE_ENABLED=true\n',encoding='utf-8')
     monkeypatch.setenv('BACKUP_SCHEDULE_ENABLED','false')
+    monkeypatch.delenv('RETENTION_SCHEDULE_ENABLED',raising=False)
     calls=[]
 
     def fake_runner(command,**_):
