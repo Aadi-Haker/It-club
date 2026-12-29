@@ -37,7 +37,7 @@ def test_fresh_postgres_migration_chain_supports_long_revision_ids(monkeypatch):
                 WHERE table_schema=:schema AND table_name='alembic_version' AND column_name='version_num'
             '''),{'schema':schema}).scalar_one()
 
-        assert version=='0016_contact_message_replies'
+        assert version=='0017_member_management'
         assert all(gallery_tables)
         assert version_length==64
     finally:

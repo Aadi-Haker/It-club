@@ -2936,7 +2936,7 @@ def test_record_status_migration_runs_on_a_fresh_schema():
             assert 'content_versions' in inspector.get_table_names()
             assert 'site_content' in {column['name'] for column in inspector.get_columns('site_settings')}
             with migration_engine.connect() as connection:
-                assert connection.execute(text('SELECT version_num FROM alembic_version')).scalar_one()=='0016_contact_message_replies'
+                assert connection.execute(text('SELECT version_num FROM alembic_version')).scalar_one()=='0017_member_management'
         finally:
             if previous_url is None: os.environ.pop('DATABASE_URL',None)
             else: os.environ['DATABASE_URL']=previous_url
@@ -2964,7 +2964,7 @@ def test_email_guard_and_settings_migrations_apply_to_existing_schema():
 
             with migration_engine.connect() as connection:
                 assert connection.execute(text('SELECT email_normalized FROM membership_email_guards')).scalars().all()==['legacy@example.com']
-                assert connection.execute(text('SELECT version_num FROM alembic_version')).scalar_one()=='0016_contact_message_replies'
+                assert connection.execute(text('SELECT version_num FROM alembic_version')).scalar_one()=='0017_member_management'
             migrated_tables=set(inspect(migration_engine).get_table_names())
             assert {'membership_email_guards','site_settings','backup_runs','registration_email_guards','content_versions','gallery_albums','gallery_photos','message_replies'}<=migrated_tables
             assert 'site_content' in {column['name'] for column in inspect(migration_engine).get_columns('site_settings')}
@@ -3272,7 +3272,7 @@ def test_gallery_migration_is_backed_up_before_upgrade_and_keeps_existing_rows()
             assert {'gallery_albums','gallery_photos'}<=set(inspector.get_table_names())
             with migration_engine.connect() as connection:
                 assert connection.execute(text('SELECT name FROM records WHERE id=41')).scalar_one()=='existing record'
-                assert connection.execute(text('SELECT version_num FROM alembic_version')).scalar_one()=='0016_contact_message_replies'
+                assert connection.execute(text('SELECT version_num FROM alembic_version')).scalar_one()=='0017_member_management'
             backup_engine=create_engine(f"sqlite:///{backup_path.as_posix()}")
             with backup_engine.connect() as backup:
                 assert backup.execute(text('SELECT name FROM records WHERE id=41')).scalar_one()=='existing record'
