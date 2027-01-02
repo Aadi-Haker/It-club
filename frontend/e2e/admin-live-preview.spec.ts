@@ -155,9 +155,21 @@ for (const item of cases) {
 
 test("Super Admin preview uses a phone-first frame and mobile Edit/Preview tabs", async ({ page }) => {
   await installMocks(page, cases[0]);
-  await page.setViewportSize({ width: 390, height: 844 });
+  await page.setViewportSize({ width: 360, height: 844 });
   await page.goto("/admin/");
   await signInAsSuperAdmin(page);
+  const layout = await page.evaluate(() => ({
+    scrollWidth: document.documentElement.scrollWidth,
+    overflowing: Array.from(document.querySelectorAll<HTMLElement>("body *"))
+      .map((element) => ({
+        selector: `${element.tagName.toLowerCase()}${element.id ? `#${element.id}` : ""}${typeof element.className === "string" && element.className ? `.${element.className.trim().replace(/\s+/g, ".")}` : ""}`,
+        right: Math.round(element.getBoundingClientRect().right),
+        width: Math.round(element.getBoundingClientRect().width),
+      }))
+      .filter((element) => element.right > window.innerWidth + 1)
+      .slice(0, 8),
+  }));
+  expect(layout.scrollWidth, JSON.stringify(layout.overflowing)).toBeLessThanOrEqual(360);
   await expect(page.locator(".admin-preview-mobile-tabs")).toBeVisible();
   await expect(page.locator(".admin-preview-frame-shell")).toHaveAttribute("data-device", "mobile");
   await page.getByRole("button", { name: "Preview", exact: true }).click();

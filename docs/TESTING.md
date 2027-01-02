@@ -15,6 +15,18 @@ npm --prefix frontend run typecheck
 npm --prefix frontend test
 ```
 
+## Before pushing: responsive integration checks
+
+With the Docker Compose integration stack running and healthy on `http://127.0.0.1:18001`, set the E2E credentials to the Super Admin configured for that stack and run this from the repository root in PowerShell:
+
+```powershell
+$env:E2E_ADMIN_USERNAME = 'your-compose-super-admin'
+$env:E2E_ADMIN_PASSWORD = 'your-compose-super-admin-password'
+.\frontend\scripts\verify-push.ps1
+```
+
+The script runs frontend lint, TypeScript typechecking, then the same four responsive public/admin Playwright specs used by the integration workflow, serially. It defaults both `ITCLUB_E2E_BASE_URL` and `ITCLUB_LEGACY_SITE_URL` to `http://127.0.0.1:18001`; pass `-BaseUrl` or `-LegacySiteUrl` for a different local stack. The script does not start, stop, or reset services and refuses to continue when the E2E admin credentials are missing. It is a manual pre-push check, not an installed Git hook.
+
 To check the optimized Next.js build, set the three `NEXT_PUBLIC_*` values to public HTTPS origins without credentials, paths, query strings, or fragments; localhost, IP literals, and reserved example domains are rejected. Then run `npm --prefix frontend run build`. The values are build-time configuration; use real origins only for a deployment build.
 
 ## GitHub Actions

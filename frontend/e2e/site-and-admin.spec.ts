@@ -368,7 +368,7 @@ test("legacy Code Lab shows inline language logos without card runtime labels", 
   for (const language of ["Java", "TypeScript", "PHP", "R", "Ruby"]) {
     const card = page.locator(`.language-card[data-language="${language}"]`);
     await expect(card).toBeEnabled();
-    await expect(card).toHaveAttribute("aria-label", /runs locally in your browser/);
+    await expect(card).toHaveAccessibleName(`Open ${expectedCardTitles[language]}`);
   }
   for (const language of ["C", "C++", "C#", "Swift", "Kotlin", "Go", "Rust", "Scala", "Dart"]) {
     const card = page.locator(`.language-card[data-language="${language}"]`);
@@ -609,10 +609,11 @@ test("legacy Code Lab compiles and runs C locally with stdin, standard libraries
   await setCode("int main(void) { while (1) {} }");
   await page.locator("#runCode").click();
   await expect(status).toHaveText("RUNNING", { timeout: 120_000 });
+  expect(failedCompilerAssets).toEqual([]);
   await page.locator("#codeRunCancel").click();
   await expect(status).toHaveText("CANCELLED");
   expect(failedFetchErrors).toEqual([]);
-  expect(failedCompilerAssets).toEqual([]);
+  expect(failedCompilerAssets.filter((failure) => !failure.endsWith(": net::ERR_ABORTED"))).toEqual([]);
 });
 
 test("legacy Code Lab compiles Java classes, collections, stdin, and syntax diagnostics in browser WASM", async ({ page }) => {
@@ -741,7 +742,20 @@ test("admin login uses server auth and debounces record search", async ({ page }
   await expect(page.locator("#app")).toBeVisible();
   await expect(page.locator("#heading")).toHaveText("Executive overview");
   await expect(page.locator("#nav")).toContainText("Events");
-  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(360);
+  const layout = await page.evaluate(() => ({
+    scrollWidth: document.documentElement.scrollWidth,
+    overflowing: Array.from(document.querySelectorAll<HTMLElement>("body *"))
+      .map((element) => ({
+        selector: `${element.tagName.toLowerCase()}${element.id ? `#${element.id}` : ""}${typeof element.className === "string" && element.className ? `.${element.className.trim().replace(/\s+/g, ".")}` : ""}`,
+        right: Math.round(element.getBoundingClientRect().right),
+        width: Math.round(element.getBoundingClientRect().width),
+        scrollWidth: element.scrollWidth,
+        clientWidth: element.clientWidth,
+      }))
+      .filter((element) => element.right > window.innerWidth + 1 || element.scrollWidth > element.clientWidth + 1)
+      .slice(0, 12),
+  }));
+  expect(layout.scrollWidth, JSON.stringify(layout.overflowing)).toBeLessThanOrEqual(360);
 
   await page.locator("#nav").getByRole("button", { name: "Events" }).click();
   const search = page.locator('[data-admin-search="events"]');
