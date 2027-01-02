@@ -140,7 +140,8 @@ RUBY_WASI_ASSET_PREFIX='assets/vendor/ruby/wasm-wasi/2.11.1/'
 WASI_SHIM_ASSET_PREFIX='assets/vendor/browser-wasi-shim/0.4.2/'
 PHP_CLI_WASM_ASSET_PREFIX='assets/vendor/php-cli-wasm/0.2.0/'
 JAVA_WASM_ASSET_PREFIX='assets/vendor/java-wasm/0.1.0/'
-STATIC_ASSET_SUFFIXES={'.avif','.bin','.cjs','.css','.csv','.eot','.gif','.ico','.jpeg','.jpg','.js','.json','.mjs','.mp3','.mp4','.otf','.pdf','.png','.svg','.ttf','.txt','.wasm','.webm','.webmanifest','.webp','.woff','.woff2','.xml'}
+CLANG_WASM_ASSET_PREFIX='assets/vendor/yowasp-clang/21.1.4-3/'
+STATIC_ASSET_SUFFIXES={'.avif','.bin','.cjs','.css','.csv','.eot','.gif','.ico','.jpeg','.jpg','.js','.json','.mjs','.mp3','.mp4','.otf','.pdf','.png','.svg','.tar','.ttf','.txt','.wasm','.webm','.webmanifest','.webp','.woff','.woff2','.xml'}
 
 class PublicAssetCompressionMiddleware:
     def __init__(self,app,minimum_size=500):
@@ -619,6 +620,10 @@ def public_site_file(site_path):
         vendor_prefix=JAVA_WASM_ASSET_PREFIX
         vendor_roots=('assets/vendor/java-wasm/0.1.0',)
         vendor_suffixes={'.bin','.js','.wasm'}
+    elif site_path.startswith(CLANG_WASM_ASSET_PREFIX):
+        vendor_prefix=CLANG_WASM_ASSET_PREFIX
+        vendor_roots=('assets/vendor/yowasp-clang/21.1.4-3','frontend/node_modules/@yowasp/clang')
+        vendor_suffixes={'.bin','.js','.json','.mjs','.tar','.wasm'}
     if vendor_prefix:
         vendor_relative=PurePosixPath(site_path[len(vendor_prefix):])
         if (not vendor_relative.parts or any(part in {'','..','.'} or part.startswith('.') for part in vendor_relative.parts)
@@ -1333,12 +1338,18 @@ def redeem_password_reset(body:PasswordResetRedeem,request:Request,response:Resp
     return {'message':'Password updated. You can now sign in.'}
 
 @app.post('/api/auth/logout')
-def logout(request:Request,response:Response,user:Principal=Depends(current_admin),s:Session=Depends(db)):
+def logout(request:Request,response:Response,reason:Literal['logout','lock']=Query(default='logout'),user:Principal=Depends(current_admin),s:Session=Depends(db)):
     csrf(request)
     token=request.cookies.get('itclub_admin'); digest=hashlib.sha256(token.encode()).hexdigest()
     row=s.scalar(select(AdminSession).where(or_(AdminSession.token_hash==digest,AdminSession.previous_token_hash==digest)))
     if row: row.revoked=True; s.commit()
-    response.delete_cookie('itclub_admin',path='/'); response.delete_cookie('itclub_csrf',path='/'); audit(s,audit_actor(user.account_id),'logout','session'); return {'ok':True}
+    response.delete_cookie('itclub_admin',path='/'); response.delete_cookie('itclub_csrf',path='/')
+    actor=audit_actor(user.account_id)
+    if reason=='lock':
+        audit(s,actor,'lock','session',role=user.role,commit=False)
+    audit(s,actor,'logout','session',role=user.role,commit=False)
+    s.commit()
+    return {'ok':True}
 @app.get('/api/auth/me')
 def me(user:Principal=Depends(current_admin)):
     return {'username':user.username,'authenticated':True,'role':user.role,'permissions':sorted(user.permissions),'is_super_admin':user.is_super_admin,'acting_as':user.acting_as}
@@ -2204,7 +2215,7 @@ SITE_CONTENT_DEFAULTS={
             'section_title':'Verified results','section_copy':'Results are shared here once the details have been confirmed by the club team.',
             'empty_title':'No verified results yet','empty_copy':'There are no official results to display right now. Check back for confirmed updates from club events and competitions.',
         },
-        'programs':{'hero_title':'IT Club Code Lab','hero_summary':'Practice programming in a browser-local workspace. Python, JavaScript, SQL, and HTML run in the browser; 14 other languages use isolated local Docker containers, never a remote compiler.'},
+        'programs':{'hero_title':'IT Club Code Lab','hero_summary':'Practice programming in a browser-local workspace. Python, JavaScript, SQL, HTML, and Java run in the browser; selected additional languages use isolated local Docker containers, never a remote compiler.'},
         'community':{'hero_title':'Developer Community','hero_summary':'Connect, learn, and build with the student developer community at CCRC IT Club.'},
         'gallery':{'hero_title':'Club Gallery','hero_summary':'Moments from our events, workshops, and community.'},
     },
@@ -3021,13 +3032,52 @@ def approve_membership_application(application_id:int,request:Request,user:Princ
 def overview(user:Principal=Depends(current_admin),s:Session=Depends(db)):
     require_permission(user,'overview:read')
     visible_kinds=[kind for kind in MANAGED_RECORD_KINDS if has_permission(user,RECORD_READ_PERMISSION[kind])]
-    counts={kind:0 for kind in MANAGED_RECORD_KINDS}
-    if visible_kinds:
-        grouped_counts=s.execute(select(Record.kind,func.count()).where(Record.kind.in_(visible_kinds),Record.deleted_at.is_(None)).group_by(Record.kind)).all()
-        counts.update({kind:count for kind,count in grouped_counts})
+    summary_kinds=[kind for kind in visible_kinds if kind!='member']
+    counts={kind:0 for kind in ('membership','registration','contact','event','team','content') if kind in summary_kinds}
+    metrics={'total_users':None,'total_members':None,'upcoming_events':None,'pending_submissions':None,'media_storage_bytes':None}
+    traffic=[]
+    activity=[]
+    metric_kinds=MANAGED_RECORD_KINDS if user.is_super_admin else visible_kinds
+    account_count=(select(func.count()).select_from(RbacAccount).where(RbacAccount.deleted_at.is_(None)).scalar_subquery()
+                   if user.is_super_admin else None)
+    count_columns=[Record.kind,Record.status,func.count()]
+    if account_count is not None: count_columns.append(account_count.label('account_count'))
+    grouped_counts=s.execute(select(*count_columns).where(Record.kind.in_(metric_kinds),Record.deleted_at.is_(None))
+                             .group_by(Record.kind,Record.status)).all() if metric_kinds else []
+    member_total=0
+    pending_submissions=0
+    for row in grouped_counts:
+        kind,status,total=row[0],row[1],row[2]
+        if kind in counts: counts[kind]+=total
+        if kind=='member': member_total+=total
+        if (kind=='membership' and status in {'new','reviewing'}) or (kind in {'registration','contact'} and status=='new'):
+            pending_submissions+=total
+    if user.is_super_admin:
+        today=datetime.now(timezone.utc).date()
+        event_payloads=s.scalars(select(Record.payload).where(Record.kind=='event',Record.status=='published',Record.deleted_at.is_(None))).all()
+        upcoming_events=sum(1 for payload in event_payloads if isinstance(payload,dict) and isinstance(payload.get('date'),str) and payload['date'][:10]>=today.isoformat())
+        media_storage_bytes=0
+        try:
+            for path in Path(media_root()).iterdir():
+                if path.is_file() and re.fullmatch(r'[0-9a-f]{32}\.(png|jpg|webp)',path.name): media_storage_bytes+=path.stat().st_size
+        except OSError:
+            pass
+        metrics={'total_users':1+(grouped_counts[0][3] if grouped_counts else s.scalar(select(account_count))),
+                 'total_members':member_total,'upcoming_events':upcoming_events,'pending_submissions':pending_submissions,
+                 'media_storage_bytes':media_storage_bytes}
+        first_day=today-timedelta(days=6)
+        traffic_by_day={}
+        start=datetime.combine(first_day,datetime.min.time(),tzinfo=timezone.utc)
+        day_expression=func.date(Audit.created_at)
+        rows=s.execute(select(day_expression,func.count()).where(Audit.action=='page_view',Audit.created_at>=start)
+                       .group_by(day_expression)).all()
+        traffic_by_day={str(day):total for day,total in rows}
+        traffic=[{'date':(first_day+timedelta(days=index)).isoformat(),'views':traffic_by_day.get((first_day+timedelta(days=index)).isoformat(),0)} for index in range(7)]
+        recent_audit=s.scalars(select(Audit).order_by(Audit.created_at.desc(),Audit.id.desc()).limit(6)).all()
+        activity=[serialize_audit(row) for row in recent_audit]
     latest=s.scalars(select(Record).where(Record.kind.in_(visible_kinds),Record.deleted_at.is_(None)).order_by(Record.created_at.desc()).limit(8)).all() if visible_kinds else []
     audit(s,audit_actor(user.account_id),'read','admin_overview',','.join(visible_kinds),role=user.role,page='/admin')
-    return {'counts':counts,'recent':[serialize(r) for r in latest]}
+    return {'counts':counts,'recent':[serialize(r) for r in latest],'metrics':metrics,'traffic':traffic,'activity':activity}
 def serialize(r): return {'id':r.id,'reference':r.public_id,'kind':r.kind,'status':r.status,'name':r.name,'email':r.email,'data':r.payload,'linked_member_id':r.linked_member_id,'created_at':r.created_at.isoformat()}
 
 def serialize_contact_reply(reply):
@@ -3962,7 +4012,7 @@ async def security_headers(request:Request,call_next):
         response.headers['Cross-Origin-Resource-Policy']='cross-origin'
     elif request.url.path=='/code-runner.js' or request.url.path.startswith(('/assets/vendor/pyodide/','/assets/vendor/sqljs/')):
         response.headers['Cross-Origin-Resource-Policy']='cross-origin'
-    elif request.url.path.startswith(('/assets/vendor/typescript/',f'/{WEBR_ASSET_PREFIX}',f'/{RUBY_ASSET_PREFIX}',f'/{RUBY_WASI_ASSET_PREFIX}',f'/{WASI_SHIM_ASSET_PREFIX}',f'/{PHP_CLI_WASM_ASSET_PREFIX}',f'/{JAVA_WASM_ASSET_PREFIX}')):
+    elif request.url.path.startswith(('/assets/vendor/typescript/',f'/{WEBR_ASSET_PREFIX}',f'/{RUBY_ASSET_PREFIX}',f'/{RUBY_WASI_ASSET_PREFIX}',f'/{WASI_SHIM_ASSET_PREFIX}',f'/{PHP_CLI_WASM_ASSET_PREFIX}',f'/{JAVA_WASM_ASSET_PREFIX}',f'/{CLANG_WASM_ASSET_PREFIX}')):
         response.headers['Cross-Origin-Resource-Policy']='same-origin'
     content_type=response.headers.get('content-type','')
     if request.url.path in {'/code-lab-worker.js',f'/{WEBR_ASSET_PREFIX}dist/webr-worker.js',f'/{JAVA_WASM_ASSET_PREFIX}worker-java.js'}:

@@ -1,0 +1,318 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>Code Studio</title>
+  <style>
+    :root { color-scheme: dark; font-family: Inter, ui-sans-serif, system-ui, sans-serif; background: #11151c; color: #e7edf6; }
+    * { box-sizing: border-box; }
+    body { margin: 0; min-height: 100vh; }
+    header { display:flex; align-items:center; justify-content:space-between; padding: 15px 22px; border-bottom:1px solid #28303c; background:#171d26; }
+    h1 { font-size:1.02rem; margin:0; letter-spacing:.02em; }
+    header small { color:#9da9b9; }
+    main { max-width:1440px; margin:auto; padding:18px; }
+    .toolbar { display:flex; gap:10px; align-items:center; flex-wrap:wrap; margin-bottom:12px; }
+    select, button, input, textarea { font:inherit; color:inherit; background:#1a222d; border:1px solid #354151; border-radius:6px; padding:9px 11px; }
+    select { min-width:180px; }
+    button { cursor:pointer; font-weight:650; }
+    button.primary { background:#3878ef; border-color:#3878ef; }
+    button:disabled { opacity:.48; cursor:wait; }
+    #runStatus { color:#acb7c6; font-size:.88rem; min-width:180px; }
+    #editor { height:min(61vh,720px); min-height:380px; border:1px solid #303a47; border-radius:8px; overflow:hidden; }
+    .inputs { display:grid; grid-template-columns:minmax(0,1fr) minmax(260px,.75fr); gap:12px; margin-top:12px; }
+    label { color:#9da9b9; font-size:.78rem; font-weight:650; }
+    label textarea { display:block; width:100%; min-height:95px; resize:vertical; margin-top:6px; font-family:ui-monospace,monospace; }
+    .console { margin-top:14px; border:1px solid #303a47; border-radius:8px; overflow:hidden; }
+    .console header { padding:9px 12px; font-size:.8rem; }
+    .streams { display:grid; grid-template-columns:1fr 1fr; min-height:130px; }
+    pre { white-space:pre-wrap; overflow-wrap:anywhere; margin:0; padding:13px; min-height:130px; font:13px/1.5 ui-monospace,SFMono-Regular,Consolas,monospace; }
+    pre + pre { border-left:1px solid #303a47; color:#ffaaa5; }
+    .notice { color:#9da9b9; font-size:.83rem; line-height:1.5; }
+    .notice a { color:#86b3ff; }
+    #preview { width:100%; height:250px; border:1px solid #354151; border-radius:6px; background:white; }
+    .hidden { display:none !important; }
+    @media (max-width:680px) { main { padding:12px; } header { padding:13px; } #editor { min-height:330px; height:48vh; } .inputs,.streams { grid-template-columns:1fr; } pre + pre { border-left:0; border-top:1px solid #303a47; } }
+  </style>
+  <script src="https://cdn.jsdelivr.net/npm/monaco-editor@0.58.0/min/vs/loader.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/typescript@5.9.3/lib/typescript.js"></script>
+</head>
+<body>
+  <header><h1>Code Studio</h1><small>Browser runtimes + isolated server runners</small></header>
+  <main>
+    <div class="toolbar">
+      <select id="language" aria-label="Language"></select>
+      <button id="run" class="primary">Run</button>
+      <button id="stop" disabled>Stop</button>
+      <button id="clear">Clear output</button>
+      <input id="apiKey" type="password" autocomplete="off" placeholder="API key (optional)" aria-label="API key">
+      <span id="runStatus" role="status">Loading language list…</span>
+    </div>
+    <div id="editor" aria-label="Code editor"></div>
+    <div class="inputs">
+      <label>Standard input<textarea id="stdin" placeholder="Input provided to the program"></textarea></label>
+      <div class="notice" id="languageNote">The selected language runs inside an isolated, network-disabled container.</div>
+    </div>
+    <section id="browserPanel" class="hidden">
+      <p class="notice">This language runs in your browser. HTML, CSS, JavaScript, and TypeScript render in a sandboxed iframe. SQLite queries use a fresh in-memory database.</p>
+      <iframe id="preview" title="Sandboxed program preview" sandbox="allow-scripts"></iframe>
+    </section>
+    <section class="console">
+      <header>Execution output</header>
+      <div class="streams"><pre id="stdout"></pre><pre id="stderr"></pre></div>
+    </section>
+  </main>
+  <script>
+    const $ = (id) => document.getElementById(id);
+    const API = location.origin;
+    const snippets = {
+      python: 'name = input("Your name: ")\nprint(f"Hello, {name}!")',
+      java: 'import java.util.Scanner;\nclass Main {\n  public static void main(String[] args) {\n    Scanner input = new Scanner(System.in);\n    System.out.println("Hello, " + input.nextLine() + "!");\n  }\n}',
+      c: '#include <stdio.h>\nint main(void) {\n  char name[80];\n  if (fgets(name, sizeof name, stdin)) printf("Hello, %s", name);\n  return 0;\n}',
+      cpp: '#include <iostream>\n#include <string>\nint main() { std::string name; std::getline(std::cin, name); std::cout << "Hello, " << name << "!\\n"; }',
+      csharp: 'using System;\nclass Program { static void Main() { Console.WriteLine($"Hello, {Console.ReadLine()}!"); } }',
+      php: '<?php\n$name = trim(fgets(STDIN));\necho "Hello, {$name}!\\n";\n?>',
+      go: `package main
+import ("bufio"; "fmt"; "os")
+func main() { name, _ := bufio.NewReader(os.Stdin).ReadString('\\n'); fmt.Printf("Hello, %s!", name[:len(name)-1]) }`,
+      rust: 'use std::io;\nfn main() { let mut name = String::new(); io::stdin().read_line(&mut name).unwrap(); println!("Hello, {}!", name.trim()); }',
+      ruby: 'name = STDIN.gets&.strip || "world"\nputs "Hello, #{name}!"',
+      r: 'name <- readLines(file("stdin"), n = 1)\ncat("Hello,", name, "!\\n")',
+      kotlin: 'fun main() { val name = readln(); println("Hello, $name!") }',
+      scala: 'object Main { def main(args: Array[String]): Unit = { val name = scala.io.StdIn.readLine(); println(s"Hello, $name!") } }',
+      dart: "import 'dart:io';\nvoid main() { final name = stdin.readLineSync() ?? 'world'; print('Hello, $name!'); }",
+      swift: 'let name = readLine() ?? "world"\nprint("Hello, \\(name)!")',
+      html: '<main><h1>Hello, browser!</h1><p>Edit this HTML and run it.</p></main>',
+      css: 'body { font-family: system-ui; padding: 2rem; color: #172033; }\nh1 { color: #2762ca; }',
+      javascript: 'console.log("Hello from JavaScript!");\ndocument.body.insertAdjacentHTML("beforeend", "<h2>Rendered in a sandbox</h2>");',
+      typescript: 'const greeting: string = "Hello from TypeScript!";\nconsole.log(greeting);\ndocument.body.insertAdjacentHTML("beforeend", `<h2>${greeting}</h2>`);',
+      sql: 'CREATE TABLE people (name TEXT);\nINSERT INTO people VALUES (\'Ada\'), (\'Grace\');\nSELECT * FROM people;'
+    };
+    let editor;
+    let activeJob = null;
+    let activeBrowserCancel = null;
+    let browserWatchdog = null;
+    let pollTimer = null;
+    let currentLanguages = [];
+    const languageSelect = $('language');
+
+    function modeFor(id) { return ({cpp:'cpp',csharp:'csharp',r:'r',python:'python',java:'java',go:'go',rust:'rust',ruby:'ruby',php:'php',kotlin:'kotlin',scala:'scala',dart:'dart',swift:'swift',sql:'sql',html:'html',css:'css',typescript:'typescript',javascript:'javascript'})[id] || 'plaintext'; }
+    function updateNote() {
+      const language = currentLanguages.find((item) => item.id === languageSelect.value);
+      $('languageNote').textContent = language?.note || (language?.mode === 'browser' ? 'Runs locally in your browser; source code and input are not sent to the API.' : 'Runs in a fresh, isolated, network-disabled container.');
+    }
+    function setStatus(value) { $('runStatus').textContent = value; }
+    function clearOutput() { $('stdout').textContent = ''; $('stderr').textContent = ''; }
+    function apiHeaders(json = false) {
+      const headers = {};
+      if (json) headers['Content-Type'] = 'application/json';
+      if ($('apiKey').value) headers['X-API-Key'] = $('apiKey').value;
+      return headers;
+    }
+    function armBrowserWatchdog() {
+      if (browserWatchdog) clearTimeout(browserWatchdog);
+      browserWatchdog = setTimeout(() => {
+        if (activeJob !== 'browser') return;
+        if (activeBrowserCancel) activeBrowserCancel('Local run timed out after 20 seconds.');
+        else {
+          activeJob = null;
+          $('preview').srcdoc = '';
+          $('run').disabled = false;
+          $('stop').disabled = true;
+          setStatus('Timed out');
+        }
+      }, 20000);
+    }
+    function selectLanguage(id) {
+      const source = editor.getValue();
+      const old = editor.getModel();
+      const model = monaco.editor.createModel(snippets[id] || '', modeFor(id));
+      editor.setModel(model);
+      if (old) old.dispose();
+      $('browserPanel').classList.toggle('hidden', !['html','css','javascript','typescript','sql'].includes(id));
+      updateNote();
+      clearOutput();
+    }
+    async function loadLanguages() {
+      const response = await fetch(`${API}/api/languages`);
+      if (!response.ok) throw new Error(`Language list request failed (${response.status}).`);
+      const data = await response.json();
+      currentLanguages = data.languages;
+      for (const item of data.languages) {
+        const option = document.createElement('option');
+        option.value = item.id;
+        option.textContent = item.name + (item.mode === 'browser' ? ' · browser' : '');
+        languageSelect.append(option);
+      }
+      languageSelect.value = 'python';
+      updateNote();
+      setStatus('Ready');
+    }
+    function safeScript(source) { return source.replace(/<\/script/gi, '<\\/script'); }
+    function runFrame(source, language) {
+      const frame = $('preview');
+      const report = `\n<script>(function(){const send=(kind,text)=>parent.postMessage({codeStudio:true,kind,text:String(text)},"*");const log=console.log;console.log=(...v)=>{send("stdout",v.join(" "));log.apply(console,v)};console.error=(...v)=>send("stderr",v.join(" "));addEventListener("error",e=>send("stderr",e.message));addEventListener("load",()=>send("done",""));})();<${'/'}script>`;
+      const csp = '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; img-src data:; style-src \'unsafe-inline\'; script-src \'unsafe-inline\' blob:">';
+      let html;
+      if (language === 'html') html = source;
+      else if (language === 'css') html = `<style>${source}</style><main><h2>CSS preview</h2><p>Preview content for your styles.</p></main>`;
+      else {
+        let js = source;
+        if (language === 'typescript') {
+          try {
+            const compiled = ts.transpileModule(source, { reportDiagnostics:true, compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None } });
+            if (compiled.diagnostics?.length) {
+              $('stderr').textContent = compiled.diagnostics.map((diagnostic) => ts.flattenDiagnosticMessageText(diagnostic.messageText, '\n')).join('\n');
+              return false;
+            }
+            js = compiled.outputText;
+          }
+          catch (error) { $('stderr').textContent = String(error); return false; }
+        }
+        html = `<main><h2>Sandboxed preview</h2></main><script>${safeScript(js)}<${'/'}script>`;
+      }
+      frame.srcdoc = `<!doctype html><html><head>${csp}${report}</head><body>${html}</body></html>`;
+      setStatus(language === 'typescript' ? 'Transpiled and running locally' : 'Running locally in sandbox');
+      return true;
+    }
+    window.addEventListener('message', (event) => {
+      if (event.source !== $('preview').contentWindow || !event.data?.codeStudio) return;
+      if (event.data.kind === 'done') {
+        if (browserWatchdog) clearTimeout(browserWatchdog);
+        browserWatchdog = null;
+        if (activeJob === 'browser') { activeJob = null; $('stop').disabled = true; $('run').disabled = false; setStatus('Completed locally'); }
+        return;
+      }
+      const target = event.data.kind === 'stderr' ? $('stderr') : $('stdout');
+      const remaining = Math.max(0, 100000 - $('stdout').textContent.length - $('stderr').textContent.length);
+      if (remaining) target.textContent += `${String(event.data.text).slice(0, remaining)}\n`;
+    });
+    function runSql(source) {
+      activeJob = 'browser';
+      $('stop').disabled = false;
+      armBrowserWatchdog();
+      setStatus('Loading SQLite WASM in a worker…');
+      return new Promise((resolve) => {
+        const runtimeUrl = 'https://cdn.jsdelivr.net/npm/sql.js@1.17.0/dist/sql-wasm.js';
+        const wasmUrl = 'https://cdn.jsdelivr.net/npm/sql.js@1.17.0/dist/';
+        const workerSource = `importScripts(${JSON.stringify(runtimeUrl)});self.onmessage=async({data})=>{try{const SQL=await self.initSqlJs({locateFile:(f)=>${JSON.stringify(wasmUrl)}+f});const db=new SQL.Database();try{const results=db.exec(data);const text=results.map(r=>r.columns.join(' | ')+'\\n'+r.values.map(row=>row.join(' | ')).join('\\n')).join('\\n\\n')||'Query completed; no rows returned.';self.postMessage({text:text.slice(0,100000)});}finally{db.close();}}catch(e){self.postMessage({error:String(e)});}};`;
+        const workerUrl = URL.createObjectURL(new Blob([workerSource], { type:'text/javascript' }));
+        const worker = new Worker(workerUrl);
+        const finish = (error) => {
+          worker.terminate();
+          URL.revokeObjectURL(workerUrl);
+          if (browserWatchdog) clearTimeout(browserWatchdog);
+          browserWatchdog = null;
+          activeBrowserCancel = null;
+          activeJob = null;
+          $('stop').disabled = true;
+          $('run').disabled = false;
+          if (error) { $('stderr').textContent = error; setStatus(error.toLowerCase().includes('timed out') ? 'Timed out' : 'SQL run failed'); }
+          else setStatus('Completed locally');
+          resolve();
+        };
+        activeBrowserCancel = (reason = 'SQL run stopped.') => finish(reason);
+        armBrowserWatchdog();
+        worker.onmessage = (event) => {
+          if (event.data.error) { finish(event.data.error); return; }
+          $('stdout').textContent = event.data.text;
+          finish(null);
+        };
+        worker.onerror = (event) => finish(event.message || 'SQLite worker failed to load.');
+        worker.postMessage(source);
+      });
+    }
+    async function runBrowser(id, source) {
+      clearOutput();
+      if (id === 'sql') { setStatus('Loading SQLite WASM…'); await runSql(source); return; }
+      activeJob = 'browser';
+      $('stop').disabled = false;
+      armBrowserWatchdog();
+      if (!runFrame(source, id)) {
+        if (browserWatchdog) clearTimeout(browserWatchdog);
+        browserWatchdog = null;
+        activeJob = null;
+        $('stop').disabled = true;
+        $('run').disabled = false;
+      }
+    }
+    async function pollJob(id) {
+      while (activeJob === id) {
+        const response = await fetch(`${API}/api/jobs/${id}`, { headers: apiHeaders() });
+        if (!response.ok) throw new Error(`Job status request failed (${response.status}).`);
+        const data = await response.json();
+        if (data.status === 'queued' || data.status === 'started') {
+          setStatus(data.status === 'queued' ? `Queued${Number.isInteger(data.queue_position) ? ` · position ${data.queue_position + 1}` : '…'}` : 'Running in sandbox…');
+          await new Promise((resolve) => { pollTimer = setTimeout(resolve, 1500); });
+          continue;
+        }
+        const result = data.result || {};
+        $('stdout').textContent = result.stdout || '';
+        $('stderr').textContent = result.compile_error ? `Compilation error:\n${result.compile_error}` : (result.stderr || result.runtime_error || '');
+        setStatus(result.timed_out ? 'Timed out' : result.cancelled ? 'Stopped' : data.status === 'finished' ? `Finished · ${result.execution_time_ms ?? '?'} ms` : 'Run failed');
+        break;
+      }
+    }
+    async function stopRun() {
+      const id = activeJob;
+      activeJob = null;
+      if (pollTimer) clearTimeout(pollTimer);
+      if (id === 'browser') {
+        if (browserWatchdog) clearTimeout(browserWatchdog);
+        browserWatchdog = null;
+        $('preview').srcdoc = '';
+        if (activeBrowserCancel) activeBrowserCancel('SQL run stopped.');
+      }
+      $('stop').disabled = true;
+      if (id && id !== 'browser') { try { await fetch(`${API}/api/jobs/${id}/cancel`, { method: 'POST', headers: apiHeaders() }); } catch (_) {} }
+      setStatus('Stop requested');
+      $('run').disabled = false;
+    }
+    $('run').addEventListener('click', async () => {
+      const language = languageSelect.value;
+      const source = editor.getValue();
+      $('run').disabled = true;
+      clearOutput();
+      try {
+        if (['html','css','javascript','typescript','sql'].includes(language)) {
+          await runBrowser(language, source);
+          if (language === 'sql') { activeJob = null; $('stop').disabled = true; }
+        }
+        else {
+          setStatus('Submitting…');
+          const response = await fetch(`${API}/api/run`, { method:'POST', headers:apiHeaders(true), body:JSON.stringify({ language, code:source, stdin:$('stdin').value }) });
+          const data = await response.json();
+          if (!response.ok) throw new Error(data.message || data.error || `Run request failed (${response.status}).`);
+          activeJob = data.job_id;
+          $('stop').disabled = false;
+          await pollJob(activeJob);
+        }
+      } catch (error) {
+        activeJob = null;
+        $('run').disabled = false;
+        $('stop').disabled = true;
+        $('stderr').textContent = error instanceof Error ? error.message : String(error);
+        setStatus('Could not run');
+      } finally {
+        if (activeJob !== 'browser') {
+          activeJob = null;
+          $('run').disabled = false;
+          $('stop').disabled = true;
+        }
+      }
+    });
+    $('stop').addEventListener('click', stopRun);
+    $('clear').addEventListener('click', clearOutput);
+    languageSelect.addEventListener('change', () => selectLanguage(languageSelect.value));
+
+    require.config({ paths: { vs: 'https://cdn.jsdelivr.net/npm/monaco-editor@0.58.0/min/vs' } });
+    require(['vs/editor/editor.main'], async () => {
+      window.monaco = monaco;
+      editor = monaco.editor.create($('editor'), { value: '', language:'python', theme:'vs-dark', automaticLayout:true, minimap:{enabled:false}, fontSize:14, scrollBeyondLastLine:false });
+      try { await loadLanguages(); selectLanguage('python'); }
+      catch (error) { setStatus(error instanceof Error ? error.message : 'API unavailable'); }
+    });
+  </script>
+</body>
+</html>

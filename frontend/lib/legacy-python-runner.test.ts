@@ -7,7 +7,10 @@ const legacyScript = readFileSync(fileURLToPath(new URL("../../code-lab-legacy.j
 const localWorkerScript = readFileSync(fileURLToPath(new URL("../../code-lab-worker.js", import.meta.url)), "utf8");
 const legacyPage = readFileSync(fileURLToPath(new URL("../../programs.html", import.meta.url)), "utf8");
 const editorStyles = readFileSync(fileURLToPath(new URL("../../styles.css", import.meta.url)), "utf8");
-const executionErrorFormatter = legacyScript.match(/function formatExecutionError\(error, runnerLanguage\) \{[\s\S]*?\n  \}/)?.[0] || "";
+const executionErrorFormatter = [
+  legacyScript.match(/function serializeExecutionError\(error, seen = new WeakSet\(\)\) \{[\s\S]*?\n  \}/)?.[0],
+  legacyScript.match(/function formatExecutionError\(error, runnerLanguage\) \{[\s\S]*?\n  \}/)?.[0],
+].filter(Boolean).join("\n");
 
 function makeInputBuffer(line: string, eof = false) {
   const buffer = new SharedArrayBuffer(16 + 1_000_000);
@@ -56,7 +59,7 @@ function createWorker(options: {
 
 describe("legacy Code Lab browser worker", () => {
   it("executes user snippets in a dedicated Worker, not on the page", () => {
-    expect(legacyScript).toContain('new URL("/code-lab-worker.js?v=worker-3"');
+    expect(legacyScript).toMatch(/new URL\("\/code-lab-worker\.js\?v=worker-\d+"/);
     expect(legacyScript).toContain("new Worker(workerUrl");
     expect(legacyScript).toContain("worker?.terminate()");
     expect(legacyScript).not.toContain("allow-same-origin");
@@ -173,13 +176,13 @@ describe("legacy Code Lab browser worker", () => {
   });
 
   it("keeps browser and container runtimes separate and removes the separate input field", () => {
-    expect(legacyScript).toContain('const localLanguages = new Set(["Python", "JavaScript", "HTML", "SQL", "Java", "TypeScript", "PHP", "R", "Ruby"])');
-    expect(legacyScript).toContain('const browserLanguages = new Set(["Python", "JavaScript", "SQL", "Java", "TypeScript", "PHP", "R", "Ruby"])');
+    expect(legacyScript).toContain('const localLanguages = new Set(["Python", "JavaScript", "HTML", "SQL", "Java", "C", "TypeScript", "PHP", "R", "Ruby"])');
+    expect(legacyScript).toContain('const browserLanguages = new Set(["Python", "JavaScript", "SQL", "Java", "C", "TypeScript", "PHP", "R", "Ruby"])');
     expect(legacyScript).toContain('const containerLanguages = new Set(["C", "C++", "C#", "Swift", "Kotlin", "Go", "Rust", "Scala", "Dart"])');
     expect(legacyScript).toContain("verifiedContainerLanguages.has(language)");
     expect(legacyScript).toContain("TYPESCRIPT_BASE_URL");
     expect(legacyScript).toContain("typescriptBaseUrl");
-    expect(legacyScript).toContain("Local only · Docker runtime unavailable");
+    expect(legacyScript).toContain('runtimeBadge.textContent = usesDocker ? `Docker Local · ${ready ? "Ready" : "Unavailable"}` : "Browser Local · Ready";');
     expect(localWorkerScript).toContain('new PhpCliWeb({ version: "8.4"');
     expect(localWorkerScript).toContain('new URL("webr.js", data.webrBaseUrl)');
     expect(localWorkerScript).toContain('new URL("ruby+stdlib.wasm", data.rubyBaseUrl)');
@@ -189,9 +192,23 @@ describe("legacy Code Lab browser worker", () => {
     expect(legacyScript).not.toContain("stdinPanel");
     expect(legacyScript).not.toContain("Program input");
     expect(legacyScript).toContain('if (currentRun) cancelCurrentRun("Run stopped because output was cleared.", "CANCELLED");');
-    expect(legacyPage).toContain("Remote compilers are unavailable");
+    expect(legacyPage).toContain("No code or input is sent to a remote compiler.");
     expect(legacyPage).not.toContain("Program input");
     expect(localWorkerScript).not.toMatch(/https?:\/\/(?!127\.0\.0\.1|localhost)/);
     expect(editorStyles).toContain(".code-lab-tabs");
+  });
+
+  it("defers optional C, Java, and Docker checks until a matching language is selected", () => {
+    const pageInitialization = legacyScript.split("const initialLanguage = languageFromUrl();")[1] || "";
+    const selection = legacyScript.split("function selectLanguage(nextLanguage) {")[1].split("function showWorkspace", 1)[0];
+
+    expect(legacyScript).not.toContain('  void refreshContainerLanguageStatus();\n  void checkCCompilerRuntime();\n  void checkJavaCompilerRuntime();');
+    expect(pageInitialization).not.toContain("checkCCompilerRuntime");
+    expect(pageInitialization).not.toContain("checkJavaCompilerRuntime");
+    expect(pageInitialization).not.toContain("refreshContainerLanguageStatus");
+    expect(selection).toContain('if (containerLanguages.has(language) && language !== "C") void refreshContainerLanguageStatus();');
+    expect(selection).toContain('if (language === "C") void checkCCompilerRuntime();');
+    expect(selection).toContain('if (language === "Java") void checkJavaCompilerRuntime();');
+    expect(legacyScript).toContain('document.body.classList.contains("code-lab-workspace-mode") && containerLanguages.has(language)');
   });
 });

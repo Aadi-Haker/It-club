@@ -4,6 +4,7 @@ import {
   appendBoundedOutput,
   claimCodeLabRun,
   CODE_LAB_LIMITS,
+  codeLabRunTimeLimit,
   codeLabRequestOrigin,
   createRunnerContentSecurityPolicy,
   createStdinLines,
@@ -26,9 +27,11 @@ function memoryStorage(): Storage {
 }
 
 describe("Code Lab browser runtime protocol", () => {
-  it("enables the local Python, JavaScript, TypeScript, and Java catalog entries", () => {
+  it("enables browser-local runtimes and an isolated HTML preview", () => {
     const enabled = languageCatalog.filter((language) => language.executionSupported);
-    expect(enabled.map((language) => language.id).sort()).toEqual(["java", "javascript", "python", "typescript"]);
+    expect(enabled.map((language) => language.id).sort()).toEqual([
+      "c", "cpp", "csharp", "css", "dart", "go", "html", "java", "javascript", "kotlin", "php", "python", "r", "ruby", "rust", "scala", "sql", "swift", "typescript",
+    ]);
   });
 
   it("validates supported requests and rejects unsupported languages and oversized UTF-8 payloads", () => {
@@ -38,12 +41,29 @@ describe("Code Lab browser runtime protocol", () => {
       .toMatchObject({ languageId: "typescript", code: "console.log(1)" });
     expect(validateCodeLabRunRequest({ kind: "run", requestId: "run-java", languageId: "java", code: "public class Main {}", stdin: "" }))
       .toMatchObject({ languageId: "java", code: "public class Main {}" });
+    for (const languageId of ["sql", "php", "r", "ruby"] as const) {
+      expect(validateCodeLabRunRequest({ kind: "run", requestId: `run-${languageId}`, languageId, code: "", stdin: "" }))
+        .toMatchObject({ languageId });
+    }
+    for (const languageId of ["c", "cpp", "csharp", "swift", "kotlin", "go", "rust", "scala", "dart"] as const) {
+      expect(validateCodeLabRunRequest({ kind: "run", requestId: `run-${languageId}`, languageId, code: "main", stdin: "" }))
+        .toMatchObject({ languageId, code: "main" });
+    }
     expect(() => validateCodeLabRunRequest({
       kind: "run", requestId: "run-3", languageId: "javascript", code: "🙂".repeat(CODE_LAB_LIMITS.sourceBytes), stdin: "",
     })).toThrow("Source code exceeds");
     expect(() => validateCodeLabRunRequest({
       kind: "run", requestId: "run-4", languageId: "python", code: "", stdin: "x".repeat(CODE_LAB_LIMITS.inputBytes + 1),
     })).toThrow("Program input exceeds");
+  });
+
+  it("allows the larger first-run compiler toolchains their configured startup window", () => {
+    expect(codeLabRunTimeLimit("c")).toBe(120_000);
+    expect(codeLabRunTimeLimit("go")).toBe(120_000);
+    expect(codeLabRunTimeLimit("swift")).toBe(180_000);
+    expect(codeLabRunTimeLimit("kotlin")).toBe(180_000);
+    expect(codeLabRunTimeLimit("scala")).toBe(180_000);
+    expect(codeLabRunTimeLimit("javascript")).toBe(CODE_LAB_LIMITS.runTimeMs);
   });
 
   it("creates fresh line input while preserving blank lines and treating empty input as EOF", () => {
@@ -89,9 +109,11 @@ describe("Code Lab browser runtime protocol", () => {
     const policy = createRunnerContentSecurityPolicy("https://code.example.test/some/path");
 
     expect(policy).toContain("frame-ancestors 'self'");
-    expect(policy).toContain("connect-src https://code.example.test/code-lab/runner/workers/ https://code.example.test/pyodide/");
-    expect(policy).toContain("worker-src 'self' blob:");
-    expect(policy).toContain("script-src https://code.example.test/code-lab/runner/ https://code.example.test/pyodide/ https://code.example.test/typescript/");
+    expect(policy).toContain("connect-src https://code.example.test/code-lab/runner/workers/ https://code.example.test/assets/vendor/ https://code.example.test/pyodide/");
+    expect(policy).toContain("https://cdn.jsdelivr.net/npm/@code-playpad/");
+    expect(policy).toContain("worker-src 'self' blob: data:");
+    expect(policy).toContain("frame-src https://code.example.test about: blob: data:");
+    expect(policy).toContain("script-src https://code.example.test/code-lab/runner/ https://code.example.test/assets/vendor/ https://code.example.test/pyodide/ https://code.example.test/typescript/");
     expect(policy).not.toContain("connect-src 'self'");
     expect(policy).not.toContain("*");
     expect(policy).not.toContain("https://api.");

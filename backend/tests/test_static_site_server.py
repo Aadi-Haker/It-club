@@ -4,7 +4,7 @@ from http.server import ThreadingHTTPServer
 from pathlib import Path
 from threading import Thread
 from urllib.error import HTTPError
-from urllib.request import urlopen
+from urllib.request import Request, urlopen
 import pytest
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
@@ -46,7 +46,7 @@ class TestStaticSiteRouting:
 
     def test_root_routes_serve_home_and_unknown_pages_return_custom_404(self):
         expected = (PROJECT_ROOT / "index.html").read_bytes()
-        assert b'<base href="/" />' in expected
+        assert b'<base href="/" />' not in expected
 
         for path in ("/", "/index.html"):
             status, content_type, body = self.get(path)
@@ -225,22 +225,40 @@ class TestStaticSiteRouting:
 
         assert self.get("/assets/vendor/monaco/vs/loader.js.map")[0] == 404
         assert self.get("/assets/vendor/typescript/5.9.3/typescript.js.map")[0] == 404
+        clang_bundle = PROJECT_ROOT / "frontend" / "node_modules" / "@yowasp" / "clang" / "gen" / "bundle.js"
+        clang_status, _, clang_body = self.get("/assets/vendor/yowasp-clang/21.1.4-3/gen/bundle.js")
+        if clang_bundle.is_file():
+            assert clang_status == 200
+            assert b"runClang" in clang_body
+            for asset in ("llvm.core.wasm", "llvm.core2.wasm", "llvm.core3.wasm", "llvm.core4.wasm", "llvm-resources.tar"):
+                with urlopen(Request(f"{self.base_url}/assets/vendor/yowasp-clang/21.1.4-3/gen/{asset}", method="HEAD")) as response:
+                    assert response.status == 200, asset
+                    assert int(response.headers.get("Content-Length", 0)) > 0, asset
+                    if asset.endswith(".wasm"):
+                        assert (response.headers.get("Content-Type") or "").split(";", 1)[0] == "application/wasm", asset
+        else:
+            assert clang_status == 404
         assert self.get("/assets/vendor/sqljs/sql-wasm.wasm")[2].startswith(b"\x00asm")
         assert self.get("/assets/vendor/webr/0.6.1/dist/R.wasm")[2].startswith(b"\x00asm")
         assert self.get("/assets/vendor/ruby/3.4-wasm-wasi/2.11.1/dist/ruby+stdlib.wasm")[2].startswith(b"\x00asm")
-        assert self.get("/assets/vendor/java-wasm/0.1.0/teavm/compiler.wasm")[2].startswith(b"\x00asm")
+        wasm_status, wasm_content_type, wasm_body = self.get("/assets/vendor/java-wasm/0.1.0/teavm/compiler.wasm")
+        assert wasm_status == 200
+        assert wasm_content_type.split(";", 1)[0] == "application/wasm"
+        assert wasm_body.startswith(b"\x00asm")
         assert self.get("/assets/vendor/java-wasm/0.1.0/teavm/compile-classlib-teavm.bin")[0] == 200
         assert self.get("/assets/vendor/licenses/webr-0.6.1.txt")[2].startswith(b"# Software Licensing")
         assert self.get("/assets/vendor/webr/0.6.1/dist/webr-worker.js.map")[0] == 404
         with urlopen(f"{self.base_url}/code-lab-worker.js") as response:
             worker_policy = response.headers.get("Content-Security-Policy", "")
             assert response.headers.get("Cross-Origin-Resource-Policy") == "same-origin"
+            assert response.headers.get("Cross-Origin-Embedder-Policy") == "require-corp"
             assert "script-src 'self' 'unsafe-eval' 'wasm-unsafe-eval'" in worker_policy
             assert f"{self.base_url}/assets/vendor/pyodide/" in worker_policy
             assert f"{self.base_url}/assets/vendor/sqljs/" in worker_policy
             assert f"{self.base_url}/assets/vendor/php-cli-wasm/0.2.0/" in worker_policy
             assert f"{self.base_url}/assets/vendor/webr/0.6.1/" in worker_policy
             assert f"{self.base_url}/assets/vendor/ruby/3.4-wasm-wasi/2.11.1/" in worker_policy
+            assert f"{self.base_url}/assets/vendor/yowasp-clang/21.1.4-3/" in worker_policy
             assert "/api/" not in worker_policy
         with urlopen(f"{self.base_url}/assets/vendor/webr/0.6.1/dist/webr-worker.js") as response:
             worker_policy = response.headers.get("Content-Security-Policy", "")
@@ -263,12 +281,16 @@ class TestStaticSiteRouting:
             assert response.headers.get("Cross-Origin-Resource-Policy") == "same-origin"
         with urlopen(f"{self.base_url}/assets/vendor/java-wasm/0.1.0/teavm/compiler.wasm") as response:
             assert response.headers.get("Cross-Origin-Resource-Policy") == "same-origin"
+        if clang_bundle.is_file():
+            with urlopen(f"{self.base_url}/assets/vendor/yowasp-clang/21.1.4-3/gen/bundle.js") as response:
+                assert response.headers.get("Cross-Origin-Resource-Policy") == "same-origin"
         for path in ("/programs.html", "/code-runner.html"):
             with urlopen(f"{self.base_url}{path}") as response:
                 assert response.headers.get("Cross-Origin-Embedder-Policy") == "require-corp"
                 assert response.headers.get("Cross-Origin-Opener-Policy") == ("same-origin" if path == "/programs.html" else None)
         with urlopen(f"{self.base_url}/programs.html") as response:
             policy = response.headers.get("Content-Security-Policy", "")
+            assert f"{self.base_url}/assets/vendor/yowasp-clang/21.1.4-3/" in policy
             assert "style-src-attr 'unsafe-inline'" in policy
             style_element_policy = policy.split("style-src-elem ", 1)[1].split(";", 1)[0]
             assert "blob:" in style_element_policy and "'unsafe-inline'" in style_element_policy

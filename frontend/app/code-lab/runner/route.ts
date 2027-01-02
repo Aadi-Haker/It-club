@@ -1,7 +1,13 @@
 import {
   codeLabRequestOrigin,
   createRunnerContentSecurityPolicy,
+  CODE_PLAYPAD_RUNTIME_VERSION,
+  DART_WASM_RUNTIME_VERSION,
+  GO_TOOLCHAIN_VERSION,
+  KOTLIN_WASM_RUNTIME_VERSION,
   PYODIDE_RUNTIME_VERSION,
+  SCALA_WASM_RUNTIME_VERSION,
+  SWIFT_WASM_RUNTIME_VERSION,
   TYPESCRIPT_RUNTIME_VERSION,
 } from "@/lib/code-lab-runtime";
 
@@ -18,7 +24,15 @@ export async function GET(request: Request) {
     <script defer src="/code-lab/runner/runner.js"></script>
   </head>
   <body>
-    <main aria-label="Isolated Code Lab runner" data-pyodide-version="${PYODIDE_RUNTIME_VERSION}" data-typescript-version="${TYPESCRIPT_RUNTIME_VERSION}">
+    <main aria-label="Isolated Code Lab runner"
+      data-pyodide-version="${PYODIDE_RUNTIME_VERSION}"
+      data-typescript-version="${TYPESCRIPT_RUNTIME_VERSION}"
+      data-code-playpad-version="${CODE_PLAYPAD_RUNTIME_VERSION}"
+      data-go-toolchain-version="${GO_TOOLCHAIN_VERSION}"
+      data-swift-runtime-version="${SWIFT_WASM_RUNTIME_VERSION}"
+      data-kotlin-runtime-version="${KOTLIN_WASM_RUNTIME_VERSION}"
+      data-scala-runtime-version="${SCALA_WASM_RUNTIME_VERSION}"
+      data-dart-runtime-version="${DART_WASM_RUNTIME_VERSION}">
       <p id="runner-status" role="status">Waiting for a Code Lab run request.</p>
     </main>
   </body>

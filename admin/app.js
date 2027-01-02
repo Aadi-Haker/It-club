@@ -13,6 +13,14 @@ const recordPages=new Map();
 const recordRequestControllers=new Map();
 let principal=null;
 let searchTimer=0;
+const visibilityLockKey='itclub-admin-lock-on-hidden';
+let loginReady=false;
+let failedLoginAttempts=0;
+let lockPromise=null;
+let reloadAfterVisibilityLock=false;
+
+function lockOnVisibility(){try{return localStorage.getItem(visibilityLockKey)!=='false';}catch{return true;}}
+function saveVisibilityLock(value){try{localStorage.setItem(visibilityLockKey,value?'true':'false');}catch{}}
 
 function adminNavGroup(resource){if(contentResources.includes(resource))return 'content';if(submissionResources.includes(resource))return 'submissions';return resource;}
 function can(permission){return Boolean(principal?.is_super_admin||principal?.permissions?.includes(permission));}
@@ -40,6 +48,7 @@ function buildNav(){
   const brand=document.createElement('a');brand.className='admin-brand';brand.href='/';brand.innerHTML='<img src="../assets/logo.png" alt=""><span><strong>IT CLUB</strong><small>CONTROL CENTER</small></span>';nav.append(brand);
   for(const [key,label,permission] of entries){if(permission&&!can(permission))continue;const button=document.createElement('button');button.type='button';button.className='admin-nav-item';button.textContent=label;button.dataset.adminPreviewResource=key;button.setAttribute('aria-current',current===key||adminNavGroup(current)===key?'page':'false');button.addEventListener('click',()=>{if(key==='content')load(current&&contentResources.includes(current)?current:'content');else if(key==='submissions')load(current&&submissionResources.includes(current)?current:'memberships');else if(key==='overview'&&principal.role==='member')load('overview');else load(key);});if(current===key||adminNavGroup(current)===key)button.classList.add('active');nav.append(button);}
   const who=document.createElement('div');who.className='sidebar-identity';who.textContent=`${principal.username} · ${principal.role.replace('_',' ')}`;nav.append(who);
+  const lock=document.createElement('button');lock.type='button';lock.className='admin-nav-item admin-lock-item';lock.textContent='Exit / Lock Dashboard';lock.addEventListener('click',()=>{void lockDashboard('Dashboard locked. Sign in again to continue.');});nav.append(lock);
   const commandResults=document.querySelector('#commandResults');if(commandResults){commandResults.replaceChildren();for(const [key,label] of entries){const command=document.createElement('button');command.type='button';command.dataset.command=key;command.textContent=label;commandResults.append(command);}}
 }
 function table(rows){
@@ -162,12 +171,24 @@ async function deleteRecord(button){
 }
 async function loadOverview(){
   const content=document.querySelector('#content');content.innerHTML='<div class="loading-state" role="status">Loading live overview…</div>';
-  const result=await req('/api/admin/overview');if(current!=='overview')return;const counts=result.counts||{},values=Object.values(counts),maximum=Math.max(1,...values);
-  content.innerHTML=`<section class="stats">${Object.entries(counts).map(([kind,count])=>`<article class="panel stat-card"><span>${escapeHtml(titles[({membership:'memberships',registration:'registrations',event:'events',team:'team',contact:'contact',content:'content'})[kind]]||kind)}</span><strong>${count}</strong><div class="stat-track" role="img" aria-label="${count} ${escapeHtml(kind)} records"><i style="width:${Math.max(3,Math.round(count/maximum*100))}%"></i></div></article>`).join('')}</section><section class="panel"><div class="section-heading"><div><span class="eyebrow">LIVE OPERATIONS</span><h3>Recent records</h3></div><button id="overviewRefresh" class="secondary" type="button">Refresh</button></div>${result.recent?.length?table(result.recent):'<p class="empty-state">No recent records yet.</p>'}</section>`;
+  const result=await req('/api/admin/overview');if(current!=='overview')return;
+  const metrics=result.metrics||{},number=value=>value===null||value===undefined?'—':Number(value).toLocaleString();
+  const bytes=value=>{if(value===null||value===undefined)return '—';const units=['B','KB','MB','GB','TB'];let amount=Number(value)||0,index=0;while(amount>=1024&&index<units.length-1){amount/=1024;index++;}return `${amount.toFixed(index?1:0)} ${units[index]}`;};
+  const cards=[['Total users',number(metrics.total_users),'Admin and member accounts'],['Members',number(metrics.total_members),'Member directory'],['Upcoming events',number(metrics.upcoming_events),'Published events ahead'],['Pending submissions',number(metrics.pending_submissions),'Applications, registrations, and contacts'],['Media storage',bytes(metrics.media_storage_bytes),'Stored image assets']];
+  const traffic=Array.isArray(result.traffic)?result.traffic:[],peak=Math.max(1,...traffic.map(item=>Number(item.views)||0));
+  const chart=traffic.length?`<div class="traffic-bars" role="img" aria-label="Page views during the last seven days">${traffic.map(item=>{const views=Number(item.views)||0,date=String(item.date||'');return `<div class="traffic-day" title="${escapeHtml(date)}: ${views.toLocaleString()} views"><div class="traffic-bar-track"><i style="height:${Math.max(4,Math.round(views/peak*100))}%"></i></div><span>${escapeHtml(date.slice(5))}</span><small>${views.toLocaleString()}</small></div>`;}).join('')}</div>`:'<p class="empty-state">Traffic data is not available yet.</p>';
+  const activity=Array.isArray(result.activity)?result.activity:[];
+  const activityList=activity.length?`<ol class="activity-feed">${activity.map(item=>{const action=String(item.action||'action').replaceAll('_',' '),resource=String(item.resource||'site');const created=item.created_at?new Date(item.created_at):null;const timestamp=created&&!Number.isNaN(created.getTime())?created.toLocaleString():'Time unavailable';return `<li><span class="activity-feed-dot" aria-hidden="true"></span><div><strong>${escapeHtml(action)}</strong><span>${escapeHtml(resource)} · ${escapeHtml(item.actor||'Administrator')}</span><small>${escapeHtml(timestamp)}</small></div></li>`;}).join('')}</ol>`:'<p class="empty-state">Administrative actions will appear here as they are recorded.</p>';
+  const quickActions=[['events','Create event','events:update'],['team','Manage team','team:manage'],['members','Add member','members:create'],['media','Upload media','media:upload']].filter(([,label,permission])=>can(permission));
+  content.innerHTML=`<section class="stats">${cards.map(([label,value,detail])=>`<article class="panel stat-card dashboard-metric"><span>${escapeHtml(label)}</span><strong>${escapeHtml(value)}</strong><small>${escapeHtml(detail)}</small></article>`).join('')}</section><section class="panel"><div class="section-heading"><div><span class="eyebrow">QUICK ACTIONS</span><h3>Manage the site</h3></div></div><div class="dashboard-quick-actions">${quickActions.map(([key,label])=>`<button class="secondary" type="button" data-dashboard-action="${key}">${escapeHtml(label)}</button>`).join('')}</div></section><div class="dashboard-overview-grid"><section class="panel"><div class="section-heading"><div><span class="eyebrow">ANALYTICS</span><h3>Traffic · last 7 days</h3></div></div>${chart}</section><section class="panel"><div class="section-heading"><div><span class="eyebrow">AUDIT TRAIL</span><h3>Recent activity</h3></div>${principal.is_super_admin?'<button id="overviewActivity" class="secondary" type="button">View activity log</button>':''}</div>${activityList}</section></div><section class="panel"><div class="section-heading"><div><span class="eyebrow">LIVE OPERATIONS</span><h3>Recent records</h3></div><button id="overviewRefresh" class="secondary" type="button">Refresh</button></div>${result.recent?.length?table(result.recent):'<p class="empty-state">No recent records yet.</p>'}</section>`;
   content.querySelector('#overviewRefresh')?.addEventListener('click',()=>load('overview'));
+  content.querySelector('#overviewActivity')?.addEventListener('click',()=>load('activity'));
+  content.querySelectorAll('[data-dashboard-action]').forEach(button=>button.addEventListener('click',async()=>{const key=button.dataset.dashboardAction;await load(key);if(key==='events'||key==='team'){const composer=document.querySelector('.record-composer');if(composer){composer.open=true;composer.scrollIntoView({block:'nearest',behavior:'smooth'});}}else if(key==='members'){const field=document.querySelector('[data-member-create] input[name="full_name"]');field?.focus();}else if(key==='media'){document.querySelector('#mediaUploadForm input[type="file"]')?.focus();}}));
 }
 async function loadSettings(){
   const content=document.querySelector('#content');content.innerHTML=`<section class="panel"><span class="eyebrow">SITE CONTROL</span><h3>Footer and social destinations</h3><p class="muted">Leave a destination blank to hide it. All links use HTTPS and social links must use official domains. Changes are staged in the live preview until published.</p><form id="siteSettingsForm" class="account-form"><label>Facebook URL<input name="facebook_url" type="url" maxlength="2048"></label><label>Instagram URL<input name="instagram_url" type="url" maxlength="2048"></label><label>Discord invite URL<input name="discord_url" type="url" maxlength="2048"></label><label>Newsletter signup URL<input name="newsletter_url" type="url" maxlength="2048"></label><button type="submit">Save preview draft</button><p id="siteSettingsStatus" role="status" aria-live="polite"></p></form></section><section class="panel"><div class="section-heading"><div><span class="eyebrow">GLOBAL CONTENT MODEL</span><h3>Website content, design, and SEO</h3></div><span class="status-pill">Current website content is the default</span></div><p class="muted">Edit navigation, page copy, the team roster, announcements, footer text, theme colors, and SEO metadata. Text is rendered as text, not HTML; publish only after reviewing the live preview.</p><form id="siteContentForm" class="account-form"><label class="site-content-editor-label">Site content configuration (JSON)<textarea name="content" rows="24" maxlength="90000" spellcheck="false" required></textarea></label><p id="siteContentStatus" role="status" aria-live="polite"></p><button type="submit">Save private preview draft</button></form><section class="version-history"><h4>Version history</h4><div id="siteContentVersions" class="account-list" aria-live="polite"></div></section></section>`;
+  content.insertAdjacentHTML('afterbegin','<section class="panel session-lock-settings"><span class="eyebrow">SESSION SECURITY</span><h3>Automatic tab lock</h3><label class="session-lock-choice"><input id="lockOnVisibility" type="checkbox"> Lock and sign out when this tab is hidden</label><p id="lockPolicyStatus" class="muted" role="status">A fresh login is always required when the dashboard is opened again.</p></section>');
+  const lockCheckbox=content.querySelector('#lockOnVisibility');lockCheckbox.checked=lockOnVisibility();lockCheckbox.addEventListener('change',()=>{saveVisibilityLock(lockCheckbox.checked);content.querySelector('#lockPolicyStatus').textContent=lockCheckbox.checked?'This tab will be locked when hidden; every re-entry still requires a fresh login.':'Tab switching will not lock this active page; every reload and route re-entry still requires a fresh login.';});
   content.querySelector('#siteSettingsForm button[type="submit"]').textContent='Save footer settings';
   const form=content.querySelector('#siteSettingsForm');try{const settings=await req('/api/super-admin/site-settings');for(const key of Object.keys(settings)){const field=form.elements.namedItem(key);if(field)field.value=settings[key]||'';}}catch(error){form.querySelector('[role="status"]').textContent=error.message;}
   form.addEventListener('submit',event=>{event.preventDefault();form.querySelector('[role="status"]').textContent='Saved as a private preview draft. Publish it from the preview panel when ready.';});
@@ -256,15 +277,36 @@ async function load(key){
 }
 function authenticate(nextPrincipal){
   principal=nextPrincipal;window.adminPrincipal=principal;document.querySelector('#login').classList.add('hidden');document.querySelector('#app').classList.remove('hidden');document.querySelector('#logout').classList.remove('hidden');
+  document.querySelector('#loginError').textContent='';
   buildNav();window.dispatchEvent(new CustomEvent('itclub:authenticated',{detail:principal}));
   const hash=location.hash.replace(/^#/,''),first=hash==='users'&&principal.is_super_admin?'users':principal.role==='member'?'overview':'overview';void load(first);
 }
-function login(event){event.preventDefault();const error=document.querySelector('#loginError');error.textContent='';req('/api/auth/login',{method:'POST',body:JSON.stringify(Object.fromEntries(new FormData(event.currentTarget)))}).then(authenticate).catch(problem=>{error.textContent=problem.message;});}
-function logout(){req('/api/auth/logout',{method:'POST',headers:{'X-CSRF-Token':csrf()}}).finally(()=>location.reload());}
+async function login(event){event.preventDefault();if(!loginReady)return;const error=document.querySelector('#loginError'),button=event.currentTarget.querySelector('button[type="submit"]');error.textContent='';button.disabled=true;try{const session=await req('/api/auth/login',{method:'POST',body:JSON.stringify(Object.fromEntries(new FormData(event.currentTarget)))});failedLoginAttempts=0;authenticate(session);}catch(problem){failedLoginAttempts++;error.textContent=`Sign-in attempt ${failedLoginAttempts} failed. ${problem.message||'Check your credentials and try again.'}`;}finally{button.disabled=!loginReady;}}
+function lockDashboard(message='Dashboard locked. Sign in again to continue.',reloadWhenComplete=true){
+  if(lockPromise)return lockPromise;
+  if(!principal)return Promise.resolve();
+  principal=null;window.adminPrincipal=null;window.stopSessionRefresh?.();loginReady=false;
+  const app=document.querySelector('#app');app.classList.add('hidden');app.replaceChildren();
+  document.querySelector('#login').classList.remove('hidden');document.querySelector('#logout').classList.add('hidden');
+  document.querySelector('#loginForm').reset();document.querySelector('#loginForm button[type="submit"]').disabled=true;
+  document.querySelector('#loginError').textContent=message;
+  lockPromise=req('/api/auth/logout?reason=lock',{method:'POST',headers:{'X-CSRF-Token':csrf()},keepalive:true})
+    .catch(problem=>{if(problem.status!==401)document.querySelector('#loginError').textContent='Dashboard is locked, but server sign-out could not be confirmed. Restore the API connection and reload before signing in.';})
+    .finally(()=>{lockPromise=null;if(reloadWhenComplete)location.reload();});
+  return lockPromise;
+}
+async function prepareLogin(){
+  const button=document.querySelector('#loginForm button[type="submit"]'),error=document.querySelector('#loginError');
+  button.disabled=true;
+  try{await req('/api/auth/logout',{method:'POST',headers:{'X-CSRF-Token':csrf()}});}
+  catch(problem){if(problem.status!==401){error.textContent='The existing session could not be securely cleared. Check the API connection and reload before signing in.';return;}}
+  loginReady=true;button.disabled=false;
+}
 function openCommandSearch(){const dialog=document.querySelector('#commandDialog');if(!dialog.open)dialog.showModal();const input=dialog.querySelector('input');input.value='';input.focus();}
 
 document.querySelector('#loginForm').addEventListener('submit',login);
-document.querySelector('#logout').addEventListener('click',logout);
+document.querySelector('#logout').addEventListener('click',()=>{void lockDashboard();});
+document.querySelector('#togglePassword').addEventListener('click',event=>{const button=event.currentTarget,input=document.querySelector('#passwordField'),visible=input.type==='password';input.type=visible?'text':'password';button.textContent=visible?'Hide password':'Show password';button.setAttribute('aria-pressed',String(visible));input.focus();});
 document.querySelector('#refresh').addEventListener('click',()=>load(current));
 document.querySelector('#commandButton').addEventListener('click',openCommandSearch);
 document.querySelector('#themeToggle').addEventListener('click',()=>{const light=document.documentElement.dataset.theme!=='light';if(light){document.documentElement.dataset.theme='light';localStorage.setItem('it-club-theme','light');}else{delete document.documentElement.dataset.theme;localStorage.setItem('it-club-theme','dark');}});
@@ -273,5 +315,13 @@ document.querySelector('#commandSearch').addEventListener('input',event=>{const 
 window.addEventListener('resize',()=>{if(current==='overview'){const heading=document.querySelector('#heading');if(heading)heading.textContent=pageTitle(current);}});
 document.querySelector('#commandResults').addEventListener('click',event=>{const button=event.target.closest('button[data-command]');if(!button)return;document.querySelector('#commandDialog').close();load(button.dataset.command);});
 window.addEventListener('hashchange',()=>{if(location.hash==='#users'&&principal?.is_super_admin)load('users');});
+document.addEventListener('visibilitychange',()=>{
+  if(document.visibilityState==='hidden'&&principal&&lockOnVisibility()){
+    reloadAfterVisibilityLock=true;
+    void lockDashboard('This dashboard was locked because its tab became hidden.',false).finally(()=>{if(document.visibilityState==='visible'&&reloadAfterVisibilityLock){reloadAfterVisibilityLock=false;location.reload();}});
+  }else if(document.visibilityState==='visible'&&reloadAfterVisibilityLock&&!lockPromise){reloadAfterVisibilityLock=false;location.reload();}
+});
+window.addEventListener('pagehide',()=>{if(!principal)return;principal=null;window.adminPrincipal=null;window.stopSessionRefresh?.();void req('/api/auth/logout?reason=lock',{method:'POST',headers:{'X-CSRF-Token':csrf()},keepalive:true}).catch(()=>{});});
+window.addEventListener('pageshow',event=>{if(event.persisted)location.reload();});
 window.req=req;window.load=load;window.table=table;window.buildNav=buildNav;window.adminNavGroup=adminNavGroup;
-req('/api/auth/me').then(authenticate).catch(()=>{});
+void prepareLogin();

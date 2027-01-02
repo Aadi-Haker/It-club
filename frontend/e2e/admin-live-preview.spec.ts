@@ -61,8 +61,11 @@ async function installMocks(page: Page, item: (typeof cases)[number]) {
   };
   const records = [record];
 
-  await page.route("**/api/auth/me", (route) => route.fulfill({ json: { username: "super-admin", authenticated: true, role: "super_admin", is_super_admin: true, acting_as: null, permissions: [] } }));
-  await page.route("**/api/admin/overview", (route) => route.fulfill({ json: { counts: { event: 1, team: 1, content: 1 }, recent: [] } }));
+  const principal = { username: "super-admin", authenticated: true, role: "super_admin", is_super_admin: true, acting_as: null, permissions: [] };
+  await page.route("**/api/auth/logout", (route) => route.fulfill({ status: 401, json: { detail: "Authentication required" } }));
+  await page.route("**/api/auth/login", (route) => route.fulfill({ json: principal }));
+  await page.route("**/api/auth/me", (route) => route.fulfill({ json: principal }));
+  await page.route("**/api/admin/overview", (route) => route.fulfill({ json: { counts: { event: 1, team: 1, content: 1 }, recent: [], metrics: { total_users: 3, total_members: 12, upcoming_events: 2, pending_submissions: 4, media_storage_bytes: 4096 }, traffic: [], activity: [] } }));
   await page.route("**/api/public/site-settings", (route) => route.fulfill({ json: {} }));
   await page.route("**/api/admin/media", (route) => route.fulfill({ json: { filename: `${"a".repeat(32)}.png`, stored: true } }));
   await page.route("**/api/public/events*", (route) => route.fulfill({ json: item.kind === "event" ? publicItems(records, item.kind) : [] }));
@@ -104,6 +107,9 @@ for (const item of cases) {
     const state = await installMocks(page, item);
     await page.setViewportSize({ width: 1440, height: 1000 });
     await page.goto("/admin/");
+    await page.getByLabel("Super Admin ID or Admin ID").fill("super-admin");
+    await page.getByLabel("Password").fill("not-a-live-credential");
+    await page.getByRole("button", { name: "Sign in securely" }).click();
     await expect(page.locator("#heading")).toHaveText("Executive overview");
     await expect(page.locator(".admin-preview-panel")).toBeVisible();
     await page.locator("#nav").getByRole("button", { name: item.resource, exact: true }).click({ noWaitAfter: true });

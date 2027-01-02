@@ -39,7 +39,7 @@ test_database_path = Path(test_database_directory.name) / 'test_itclub.db'
 os.environ['DATABASE_URL']=f"sqlite:///{test_database_path.as_posix()}"
 os.environ['COOKIE_SECURE']='false'
 from fastapi.testclient import TestClient as FastAPITestClient
-from app.main import AdminSession, ApiRequestSizeLimitMiddleware, BackupRun, Base, MAX_MEDIA_REQUEST_BYTES, Record, SessionLocal, app, engine, login_rate_limit, MediaRequestSizeLimitMiddleware, RateLimiter
+from app.main import AdminSession, ApiRequestSizeLimitMiddleware, Audit, BackupRun, Base, MAX_MEDIA_REQUEST_BYTES, RbacAccount, Record, SessionLocal, app, engine, login_rate_limit, MediaRequestSizeLimitMiddleware, RateLimiter
 
 class TestClient(FastAPITestClient):
     def __init__(self,*args,**kwargs):
@@ -134,7 +134,9 @@ def test_admin_control_center_is_one_shell_with_public_content_module():
     assert admin.status_code==200
     assert b'Super Admin Control Center' in admin.content and b'Admin Console' in admin.content
     assert b'id="nav"' in admin.content and b'id="content"' in admin.content
-    assert b'src="app.js?v=control-center-v2"' in admin.content
+    assert b'src="app.js?v=control-center-v3"' in admin.content
+    assert b'href="dashboard-enhancements.css?v=dashboard-v1"' in admin.content
+    assert b'Exit / Lock Dashboard' in admin.content
     assert b'src="users.js?v=control-center-v1"' in admin.content
     assert b'src="activity.js?v=control-center-v1"' in admin.content
     assert b'src="sessions.js?v=session-inventory-v1"' in admin.content
@@ -1235,7 +1237,53 @@ def test_admin_overview_counts_use_one_grouped_query():
             sqlalchemy_event.remove(engine,'before_cursor_execute',capture_count_query)
         assert response.status_code==200
         assert set(response.json()['counts'])=={'membership','registration','contact','event','team','content'}
-        assert len(statements)==1 and 'group by' in statements[0], statements
+        record_count_queries=[statement for statement in statements if 'from records' in statement]
+        assert len(record_count_queries)==1 and 'group by' in record_count_queries[0], statements
+
+def test_super_admin_overview_includes_dashboard_metrics_and_activity(monkeypatch,tmp_path):
+    media_root=tmp_path/'media'
+    media_root.mkdir()
+    media_file=media_root/('a'*32+'.webp')
+    media_file.write_bytes(b'dashboard-media')
+    monkeypatch.setattr('app.main.media_root',lambda:str(media_root))
+    today=datetime.now(timezone.utc).date()
+    with SessionLocal() as session:
+        account_name=f'dashboard-{uuid4().hex}@example.org'
+        session.add(RbacAccount(username=account_name,role='member',password_salt='',password_digest='not-used',
+                                active=True,permissions=[],created_by='test'))
+        session.add_all([
+            Record(kind='member',status='active',name='Dashboard member',email=f'{uuid4().hex}@example.org',payload={}),
+            Record(kind='membership',status='new',name='Pending membership',email=f'{uuid4().hex}@example.org',payload={}),
+            Record(kind='registration',status='new',name='Pending registration',email=f'{uuid4().hex}@example.org',payload={}),
+            Record(kind='contact',status='new',name='Pending contact',email=f'{uuid4().hex}@example.org',payload={}),
+            Record(kind='event',status='published',name='Upcoming event',email='',payload={'date':(today+timedelta(days=3)).isoformat()}),
+        ])
+        session.commit()
+
+    with TestClient(app) as admin:
+        assert login_with(admin,'admin','test-password-that-is-long-enough').status_code==200
+        response=admin.get('/api/admin/overview')
+
+    assert response.status_code==200
+    data=response.json()
+    assert data['metrics']['total_users']>=2
+    assert data['metrics']['total_members']>=1
+    assert data['metrics']['upcoming_events']>=1
+    assert data['metrics']['pending_submissions']>=3
+    assert data['metrics']['media_storage_bytes']==len(b'dashboard-media')
+    assert len(data['traffic'])==7
+    assert any(item['action']=='login' for item in data['activity'])
+
+def test_admin_lock_records_both_lock_and_logout_events():
+    with TestClient(app) as admin:
+        assert login_with(admin,'admin','test-password-that-is-long-enough').status_code==200
+        response=admin.post('/api/auth/logout?reason=lock',headers=csrf_headers(admin))
+        assert response.status_code==200
+
+    with SessionLocal() as session:
+        actions=session.scalars(select(Audit.action).where(Audit.resource=='session',Audit.action.in_({'lock','logout'}))
+                                .order_by(Audit.id.desc()).limit(2)).all()
+    assert actions==['logout','lock']
 
 def test_admin_csv_export_remains_complete_beyond_page_size():
     with TestClient(app) as admin:
@@ -1747,6 +1795,35 @@ def test_sandbox_runner_has_a_separate_evaluation_policy_and_is_frame_restricted
     assert "frame-ancestors 'self'" in policy
     assert response.headers['x-frame-options']=='SAMEORIGIN'
     assert b'<script src="/code-runner.js" defer></script>' in response.content
+
+def test_clang_wasm_assets_are_served_from_the_deployed_vendor_root(tmp_path,monkeypatch):
+    from app.main import public_site_file
+    vendor_root=tmp_path/'assets'/'vendor'/'yowasp-clang'/'21.1.4-3'/'gen'
+    vendor_root.mkdir(parents=True)
+    bundle=vendor_root/'bundle.js'
+    bundle.write_text('export function runClang() {}',encoding='utf-8')
+    asset_names=('llvm.core.wasm','llvm.core2.wasm','llvm.core3.wasm','llvm.core4.wasm','llvm-resources.tar')
+    for asset_name in asset_names:
+        (vendor_root/asset_name).write_bytes(b'\x00asm\x01\x00\x00\x00' if asset_name.endswith('.wasm') else b'clang resources')
+    monkeypatch.setattr('app.main.SITE_ROOT',tmp_path)
+
+    bundle_response=client.get('/assets/vendor/yowasp-clang/21.1.4-3/gen/bundle.js')
+    assert public_site_file('assets/vendor/yowasp-clang/21.1.4-3/gen/bundle.js')==bundle
+    assert bundle_response.status_code==200 and b'runClang' in bundle_response.content
+    assert bundle_response.headers.get('cross-origin-resource-policy')=='same-origin'
+    for asset_name in (*asset_names,'bundle.js'):
+        response=client.get(f'/assets/vendor/yowasp-clang/21.1.4-3/gen/{asset_name}')
+        assert response.status_code==200, asset_name
+        if asset_name.endswith('.wasm'):
+            assert response.content.startswith(b'\x00asm')
+            assert response.headers['content-type'].split(';',1)[0]=='application/wasm'
+
+    manifest=json.loads((PROJECT_ROOT/'backend'/'assets'/'package.json').read_text(encoding='utf-8'))
+    lock=json.loads((PROJECT_ROOT/'backend'/'assets'/'package-lock.json').read_text(encoding='utf-8'))
+    dockerfile=(PROJECT_ROOT/'backend'/'Dockerfile').read_text(encoding='utf-8')
+    assert manifest['dependencies'].get('@yowasp/clang')=='21.1.4-3'
+    assert lock['packages']['node_modules/@yowasp/clang']['version']=='21.1.4-3'
+    assert 'COPY --from=code-lab-assets --chown=app:app /vendor/node_modules/@yowasp/clang /app/site/assets/vendor/yowasp-clang/21.1.4-3' in dockerfile
 
 def test_legacy_code_lab_isolation_headers_and_terminal_assets_are_scoped():
     programs=client.get('/programs.html')

@@ -1,6 +1,8 @@
 # Local Docker Code Lab
 
-Python, JavaScript, SQL, Java, TypeScript, PHP, R, and Ruby run locally in browser workers; HTML uses a sandboxed preview. The other nine languages are executed by the local API in a disposable Docker container; source code is sent over a same-origin WebSocket and is never executed directly by Python or a host shell. Containers have no network, run as UID/GID `65534:65534`, have a read-only root filesystem, a 128 MB `/tmp` tmpfs mounted `noexec`, and a separate 64 MB executable `/tmp/run` tmpfs for compiled outputs. CPU, memory, process, time, stdin, and output limits remain in force, and containers are forcibly removed after each run.
+Python, JavaScript, SQL, Java, C, TypeScript, PHP, R, and Ruby run locally in browser workers; HTML uses a sandboxed preview. C++, C#, Swift, Kotlin, Go, Rust, Scala, and Dart use the local API in disposable Docker containers; code is sent over a same-origin WebSocket and is never executed directly by Python or a host shell. Containers have no network, run as UID/GID `65534:65534`, have a read-only root filesystem, a 128 MB `/tmp` tmpfs mounted `noexec`, and a separate 64 MB executable `/tmp/run` tmpfs for compiled outputs. CPU, memory, process, time, stdin, and output limits remain in force, and containers are forcibly removed after each run.
+
+C uses the self-hosted YoWASP Clang/LLVM WASM toolchain by default, so the browser compiler does not require Docker or a remote compiler. Use **Add .c / .h files** to load multiple flat-named local files; the editor compiles every `.c` file and resolves quoted headers in the local virtual filesystem. `gcc:14.3.0-trixie` is retained as an optional single-file fallback only when the local API verifies the pinned image with its actual input smoke tests. Install the Clang dependency with `npm --prefix frontend ci`; it is about 100 MB unpacked and its runtime assets are served from this site.
 
 The service does not pull images. It reports each language as unavailable until its exact version-tagged image is present and a real Hello World plus typed largest-of-three smoke test passes. Docker's version-specific tags are used instead of `latest`.
 
@@ -14,7 +16,6 @@ The service does not pull images. It reports each language as unavailable until 
 5. Download the pinned language images:
 
 ```powershell
-docker pull eclipse-temurin:21.0.6_7-jdk-alpine
 docker pull gcc:14.3.0-trixie
 docker pull mcr.microsoft.com/dotnet/sdk:9.0.200-alpine3.21
 docker pull swift:6.0.3
@@ -25,10 +26,10 @@ docker pull sbtscala/scala-sbt:eclipse-temurin-21.0.8_9_1.11.7_3.7.4
 docker pull dart:3.7.0-sdk
 ```
 
-`gcc:14.3.0-trixie` supplies both C and C++. Each run is still offline (`--network none`); pulling is a one-time host setup action. The service never pulls images itself. Java, TypeScript, PHP, R, and Ruby do not need Docker images in the Code Lab because their pinned browser runtimes are used instead.
+`gcc:14.3.0-trixie` supplies C and C++; for Code Lab it is only required by the optional C fallback and the C++ compiler. Each Docker run is still offline (`--network none`); pulling is a one-time host setup action. The service never pulls images itself. Java uses the self-hosted browser WebAssembly compiler/runtime and requires no Docker image. TypeScript, PHP, R, and Ruby continue to use their pinned browser runtimes.
 
 ## Start and verify
 
-Run `.\backend\scripts\start-local.ps1` from the project root, or choose **IT Club Website** in PyCharm. Both launch the normal local API, which also hosts the execution endpoints, then open `http://127.0.0.1:<port>/` (the canonical `index.html`). On Windows, the launcher intentionally omits Uvicorn `--reload`: reload mode selects a Windows event loop that cannot create the Docker subprocesses used by Code Lab. When the Docker images are installed, the Code Lab status endpoint runs its actual input smoke tests before enabling a card. Type `3`, `9`, and `2` on separate lines when prompted; expected largest value is `9`.
+Run `npm --prefix frontend ci` once, start the site, then open `http://127.0.0.1:18001/programs.html?lang=c`. C should show **Browser Local · Ready** and run without Docker. To test the optional fallback, start Docker Desktop and install the pinned `gcc:14.3.0-trixie` image; the local status endpoint only reports it ready after its real Hello World and stdin smoke tests pass. Other Docker languages still require their pinned images.
 
 HTML is a preview rather than a compiler: its form computes the largest value in a sandboxed iframe. SQL uses local SQLite's `input()` function for terminal input.

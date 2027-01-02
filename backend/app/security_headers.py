@@ -82,7 +82,10 @@ def legacy_content_security_policy(content, sandbox_runner=False, websocket_sour
                 f"{base_origin}/api/public/site-settings",
                 f"{base_origin}/api/public/site-content",
                 f"{base_origin}/api/local/code-lab/status",
+                f"{base_origin}/api/local/code-lab/terminal",
+                f"{base_origin}/api/local/code-lab/terminal/",
                 f"{base_origin}/assets/vendor/java-wasm/0.1.0/",
+                f"{base_origin}/assets/vendor/yowasp-clang/21.1.4-3/",
                 *websocket_sources,
             ]
         except (TypeError, ValueError):
@@ -130,6 +133,8 @@ def code_lab_worker_content_security_policy(origin):
             f"{parsed.scheme}://{authority}/assets/vendor/webr/0.6.1/",
             f"{parsed.scheme}://{authority}/assets/vendor/ruby/3.4-wasm-wasi/2.11.1/",
             f"{parsed.scheme}://{authority}/assets/vendor/java-wasm/0.1.0/",
+            f"{parsed.scheme}://{authority}/assets/vendor/yowasp-clang/21.1.4-3/",
+            f"{parsed.scheme}://{authority}/assets/vendor/browser-wasi-shim/0.4.2/",
         )
     except (TypeError, ValueError):
         runtime_sources = ()

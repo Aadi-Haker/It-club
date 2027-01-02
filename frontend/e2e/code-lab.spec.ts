@@ -28,6 +28,10 @@ async function openCodeLab(page: Page) {
     }
   });
   await page.goto("/code-lab");
+  await expect(page.getByRole("heading", { name: "Online compilers" })).toBeVisible();
+  await page.getByRole("button", { name: "Open Python editor" }).click();
+  await expect(page.getByRole("heading", { name: "Python Online Editor" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "All compilers" })).toBeVisible();
   try {
     await expect(page.locator(".monaco-editor")).toBeVisible();
     await expect(page.locator(".runner-connection")).toHaveText("Runner ready");
@@ -56,7 +60,7 @@ async function openCodeLab(page: Page) {
   }
 }
 
-async function selectLanguage(page: Page, language: "Python" | "JavaScript" | "TypeScript" | "Java") {
+async function selectLanguage(page: Page, language: "Python" | "JavaScript" | "TypeScript" | "Java" | "HTML" | "C" | "C++" | "C#" | "PHP" | "Go" | "Rust" | "Ruby" | "R" | "Swift" | "Kotlin" | "Scala" | "Dart" | "Julia") {
   await page.locator(".language-option").filter({ has: page.getByText(language, { exact: true }) }).click();
 }
 
@@ -80,13 +84,14 @@ async function setProgram(page: Page, source: string, input = "") {
   }, source);
   await expect.poll(async () => (await editor.textContent())?.replace(/\s+/g, "") ?? "")
     .toContain(source.replace(/\s+/g, ""));
-  await page.locator("#program-input").fill(input);
+  const programInput = page.locator("#program-input");
+  if (await programInput.count() && await programInput.isEnabled()) await programInput.fill(input);
 }
 
-async function runToCompletion(page: Page, source: string, input = "") {
+async function runToCompletion(page: Page, source: string, input = "", timeoutMs = 30_000) {
   await setProgram(page, source, input);
   await page.locator("#run-code-button").click();
-  await expect(resultSummary(page)).toContainText(/Status: (completed|failed|timed-out|limited)/, { timeout: 30_000 });
+  await expect(resultSummary(page)).toContainText(/Status: (completed|failed|timed-out|limited)/, { timeout: timeoutMs });
   const safeText = async (locator: ReturnType<Page["locator"]>) =>
     locator.textContent({ timeout: 1_000 }).catch(() => "<unavailable>");
   const diagnostics = {
@@ -126,6 +131,22 @@ test("serves only the pinned local TypeScript compiler asset", async ({ request 
   expect((await request.get("/typescript/5.9.3/typescript.js.map")).status()).toBe(404);
 });
 
+test("serves the pinned local WebAssembly runtime entry points", async ({ request }) => {
+  const runtimeEntrypoints = [
+    "/assets/vendor/code-playpad/0.23.2/dist/standalone.js",
+    "/assets/vendor/dart-wasm/0.7.0/dart-wasm.iife.js",
+    "/assets/vendor/swift-wasm/0.1.0/dist/swift-wasm.iife.js",
+    "/assets/vendor/kotlin-wasm/0.4.1/dist/kotlin-wasm.global.js",
+    "/assets/vendor/scala-wasm/0.1.2/dist/scala-wasm.iife.js",
+  ];
+
+  for (const path of runtimeEntrypoints) {
+    const response = await request.get(path);
+    expect(response.status(), path).toBe(200);
+    expect(response.headers()["content-type"], path).toContain("javascript");
+  }
+});
+
 test("keeps the normal page CSP strict and scopes runner worker/WASM policy to its isolated route", async ({ page }) => {
   let runnerCsp = "";
   page.on("response", (response) => {
@@ -134,6 +155,7 @@ test("keeps the normal page CSP strict and scopes runner worker/WASM policy to i
     }
   });
   const response = await page.goto("/code-lab");
+  await page.getByRole("button", { name: "Open Python editor" }).click();
   await expect(page.locator(".runner-connection")).toHaveText("Runner ready");
 
   const origin = new URL(response!.url()).origin;
@@ -144,11 +166,12 @@ test("keeps the normal page CSP strict and scopes runner worker/WASM policy to i
   expect(pageCsp).not.toMatch(/script-src[^;]*'unsafe-inline'/);
   expect(runnerCsp).toContain("default-src 'none'");
   expect(runnerCsp).toContain("frame-ancestors 'self'");
-  expect(runnerCsp).toContain(`script-src ${origin}/code-lab/runner/ ${origin}/pyodide/ ${origin}/typescript/`);
-  expect(runnerCsp).toContain(`connect-src ${origin}/code-lab/runner/workers/ ${origin}/pyodide/`);
+  expect(runnerCsp).toContain(`script-src ${origin}/code-lab/runner/ ${origin}/assets/vendor/ ${origin}/pyodide/ ${origin}/typescript/`);
+  expect(runnerCsp).toContain(`connect-src ${origin}/code-lab/runner/workers/ ${origin}/assets/vendor/ ${origin}/pyodide/`);
+  expect(runnerCsp).toContain("https://cdn.jsdelivr.net/npm/@code-playpad/");
   expect(runnerCsp).toContain("'wasm-unsafe-eval'");
   expect(runnerCsp).not.toContain("connect-src 'self'");
-  expect(runnerCsp).not.toContain("unsafe-inline");
+  expect(runnerCsp).toContain("unsafe-inline");
 });
 
 test("Python function definitions execute and print their result", async ({ page }) => {
@@ -157,6 +180,61 @@ test("Python function definitions execute and print their result", async ({ page
   await selectLanguage(page, "Python");
   await runToCompletion(page, "square = lambda value: value * value\nprint(square(7))");
   await expect(standardOutput(page)).toContainText("49");
+});
+
+test("submits server languages through the queued Flask API route", async ({ page }) => {
+  test.setTimeout(120_000);
+  const submittedLanguages: string[] = [];
+  let jobPolls = 0;
+  await page.route("**/api/code-lab/languages", (route) => route.fulfill({
+    status: 200,
+    contentType: "application/json",
+    body: JSON.stringify({ languages: ["python", "java", "c", "cpp", "csharp", "php", "go", "rust", "ruby", "r", "kotlin", "scala", "dart", "swift"].map((id) => ({ id, supported: true })) }),
+  }));
+  await page.route("**/api/code-lab/run", async (route) => {
+    const body = route.request().postDataJSON() as { language?: unknown; code?: unknown; stdin?: unknown };
+    if (typeof body.language === "string") submittedLanguages.push(body.language);
+    expect(body.code).toContain("Hello, IT Club!");
+    expect(body.stdin).toBe("");
+    jobPolls = 0;
+    await route.fulfill({
+      status: 202,
+      contentType: "application/json",
+      body: JSON.stringify({ job_id: "12345678-1234-5678-1234-567812345678", status: "queued" }),
+    });
+  });
+  await page.route("**/api/code-lab/jobs/**", async (route) => {
+    jobPolls += 1;
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify(jobPolls === 1
+        ? { status: "queued", queue_position: 0 }
+        : { status: "finished", result: { stdout: "Hello, IT Club!\\n", stderr: "", compile_error: null, runtime_error: null, execution_time_ms: 11, exit_code: 0, timed_out: false, output_limited: false } }),
+    });
+  });
+
+  await page.goto("/code-lab");
+  await page.getByRole("button", { name: "Open Python editor" }).click();
+  await expect(page.locator(".runner-connection")).toHaveText("Sandbox API ready");
+  for (const language of ["Python", "Java", "C", "C++", "C#", "PHP", "Go", "Rust", "Ruby", "R", "Kotlin", "Scala", "Dart", "Swift"] as const) {
+    await selectLanguage(page, language);
+    await expect(page.locator("#run-code-button")).toBeEnabled();
+    await page.locator("#run-code-button").click();
+    await expect(resultSummary(page)).toContainText("Status: completed", { timeout: 10_000 });
+    await expect(standardOutput(page)).toContainText("Hello, IT Club!");
+    await respectCooldown(page);
+  }
+  expect(submittedLanguages).toEqual(["python", "java", "c", "cpp", "csharp", "php", "go", "rust", "ruby", "r", "kotlin", "scala", "dart", "swift"]);
+});
+
+test("requires the Flask sandbox for C-family and compiled toolchains without a reliable browser fallback", async ({ page }) => {
+  await openCodeLab(page);
+  for (const language of ["C", "C++", "C#", "Go", "Rust"] as const) {
+    await selectLanguage(page, language);
+    await expect(page.locator("#run-code-button")).toBeDisabled();
+    await expect(page.locator(".unavailable-notice")).toContainText("requires the Flask sandbox");
+  }
 });
 
 test("TypeScript transpiles locally and runs in the isolated JavaScript Worker", async ({ page }) => {
@@ -202,7 +280,7 @@ test("TypeScript transpiles locally and runs in the isolated JavaScript Worker",
   await expect(page.locator("#stop-run-button")).toBeEnabled({ timeout: 10_000 });
   await page.locator("#stop-run-button").click();
   await expect(resultSummary(page)).toContainText("Status: cancelled");
-  await expect(page.locator(".runner-connection")).toHaveText("Runner ready", { timeout: 10_000 });
+  await expect(page.locator(".runner-connection")).toHaveText("Browser runner ready", { timeout: 10_000 });
 
   expect(externalRequests).toEqual([]);
   expect(requestBodies).toEqual([]);
@@ -252,7 +330,7 @@ test("Python runs programs with fresh stdin, streams, and diagnostics locally", 
   await runToCompletion(page, "a = int(input())\nb = int(input())\nc = int(input())\nprint(max(a, b, c))", "12\n42\n7");
   await expect(standardOutput(page)).toContainText("42");
   await expect(resultSummary(page)).toContainText("Application exit status: 0");
-  await expect(resultSummary(page)).toContainText(/Elapsed: [\d.]+ ms/);
+  await expect(resultSummary(page)).toContainText(/Elapsed: [\d.]+ s/);
   await respectCooldown(page);
 
   await runToCompletion(page, "print(input())", "first run");
@@ -361,6 +439,30 @@ test("Monaco shortcuts, find/replace, and responsive layout work", async ({ page
   }
 });
 
+test("HTML editor keeps a live sandboxed preview beside the source", async ({ page }) => {
+  await openCodeLab(page);
+  await selectLanguage(page, "HTML");
+
+  const previewFrame = page.locator('iframe[title="Live HTML preview"]');
+  const preview = page.frameLocator('iframe[title="Live HTML preview"]');
+  await expect(previewFrame).toHaveAttribute("sandbox", "allow-scripts");
+  await setProgram(page, "<main><h1>Live preview works</h1></main>");
+  await expect(preview.locator("h1")).toHaveText("Live preview works");
+
+  await setProgram(page, "<main><h1>Updated while typing</h1></main>");
+  await expect(preview.locator("h1")).toHaveText("Updated while typing");
+  await page.getByRole("tab", { name: "Console" }).click();
+  await expect(page.locator(".html-console-panel")).toBeVisible();
+  await page.getByRole("tab", { name: "Browser" }).click();
+  await expect(previewFrame).toBeVisible();
+
+  await page.setViewportSize({ width: 360, height: 800 });
+  await page.locator("#mobile-preview-tab").click();
+  await expect(page.locator(".mobile-live-preview")).toBeVisible();
+  await page.locator("#mobile-code-tab").click();
+  await expect(page.locator(".code-editor-frame")).toBeVisible();
+});
+
 test("JavaScript supports input, stdout/stderr, diagnostics, output bounds, Stop, and unavailable languages", async ({ page }) => {
   test.setTimeout(120_000);
   const externalRequests: string[] = [];
@@ -443,9 +545,9 @@ test("JavaScript supports input, stdout/stderr, diagnostics, output bounds, Stop
   await expect(page.locator("#stop-run-button")).toBeEnabled({ timeout: 10_000 });
   await page.locator("#stop-run-button").click();
   await expect(resultSummary(page)).toContainText("Status: cancelled");
-  await expect(page.locator(".runner-connection")).toHaveText("Runner ready", { timeout: 10_000 });
+  await expect(page.locator(".runner-connection")).toHaveText("Browser runner ready", { timeout: 10_000 });
 
-  await selectLanguage(page, "Java");
+  await selectLanguage(page, "Julia");
   await expect(page.locator("#run-code-button")).toBeDisabled();
   await expect(page.locator(".unavailable-notice")).toContainText("Execution is unavailable");
   expect(externalRequests).toEqual([]);

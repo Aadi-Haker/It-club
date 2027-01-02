@@ -246,8 +246,13 @@ describe("Code Lab browser workers", () => {
 
   it("keeps worker cancellation, watchdog, and output termination in the runner", () => {
     const runner = readFileSync(runnerPath, "utf8");
-    expect(runner).toContain("MAX_RUN_TIME_MS = 20_000");
-    expect(runner).toContain("if (run.worker && !keepPythonRuntime)");
+    expect(runner).toContain("DEFAULT_RUN_TIME_MS = 20_000");
+    expect(runner).toContain("if (run.worker && !keepPythonRuntime && !keepWasmRuntime)");
+    expect(runner).toContain('runState.worker = new Worker(workerPath, { name: `itclub-code-lab-${request.languageId}` });');
+    expect(runner).not.toContain('fetch(workerPath, { cache: "force-cache"');
+    expect(runner).not.toContain("URL.createObjectURL(new Blob([workerSource]");
+    expect(runner).toContain("RUN_TIME_MS_BY_LANGUAGE");
+    expect(runner).toContain("warmWasmWorker = run.worker");
     expect(runner).toContain("run.worker.terminate()");
     expect(runner).toContain('stopActive("timeout"');
     expect(runner).toContain('stopActive("output-limit"');

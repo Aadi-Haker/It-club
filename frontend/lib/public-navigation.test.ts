@@ -4,7 +4,7 @@ import { describe, expect, it } from "vitest";
 const root = new URL("../../", import.meta.url);
 const readProjectFile = (name: string) => readFileSync(new URL(name, root), "utf8");
 const publicScript = readProjectFile("script.js");
-const publicStyles = readProjectFile("styles.css");
+const publicStyles = readProjectFile("styles.css").replace(/\r\n/g, "\n");
 const siteContentScript = readProjectFile("site-content.js");
 const teamPage = readProjectFile("team.html");
 const homePage = readProjectFile("index.html");

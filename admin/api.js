@@ -25,7 +25,7 @@ async function req(path,options={}){
   const data=await response.json().catch(()=>({}));
   if(!response.ok){const error=new Error(data.detail||`Request failed (${response.status})`);error.status=response.status;throw error;}
   if(path==='/api/auth/me'||path==='/api/auth/login')scheduleSessionRefresh();
-  if(path==='/api/auth/logout')stopSessionRefresh();
+  if(path.split('?')[0]==='/api/auth/logout')stopSessionRefresh();
   return data;
 }
 

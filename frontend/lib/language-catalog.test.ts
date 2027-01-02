@@ -29,9 +29,9 @@ describe("language catalog", () => {
     expect(languageCatalog.find(({ displayName }) => displayName === "XML")?.fileExtensions).toContain(".xml");
   });
 
-  it("enables the local Python, JavaScript, TypeScript, and Java execution adapters", () => {
+  it("enables browser runtimes, sandboxed HTML/CSS previews, and sandbox-capable languages", () => {
     expect(languageCatalog.filter((language) => language.executionSupported).map(({ id }) => id).sort())
-      .toEqual(["java", "javascript", "python", "typescript"]);
+      .toEqual(["c", "cpp", "csharp", "css", "dart", "go", "html", "java", "javascript", "kotlin", "php", "python", "r", "ruby", "rust", "scala", "sql", "swift", "typescript"]);
 
     for (const language of languageCatalog) {
       expect(language.id).toBeTruthy();
@@ -46,6 +46,30 @@ describe("language catalog", () => {
         expect(language).toMatchObject({ executionSupported: true, executionEngine: "typescript-worker", runtimeVersion: "5.9.3" });
       } else if (language.id === "java") {
         expect(language).toMatchObject({ executionSupported: true, executionEngine: "browser-worker", runtimeVersion: "25" });
+      } else if (language.id === "html") {
+        expect(language).toMatchObject({ executionSupported: true, executionEngine: "html-preview", runtimeVersion: null });
+      } else if (language.id === "css") {
+        expect(language).toMatchObject({ executionSupported: true, executionEngine: "html-preview", runtimeVersion: null });
+      } else if (language.id === "sql") {
+        expect(language).toMatchObject({ executionSupported: true, executionEngine: "browser-wasm", runtimeVersion: "1.17.0" });
+      } else if (language.id === "php") {
+        expect(language).toMatchObject({ executionSupported: true, executionEngine: "browser-wasm", runtimeVersion: "0.2.0" });
+      } else if (language.id === "r") {
+        expect(language).toMatchObject({ executionSupported: true, executionEngine: "browser-wasm", runtimeVersion: "0.6.1" });
+      } else if (language.id === "ruby") {
+        expect(language).toMatchObject({ executionSupported: true, executionEngine: "browser-wasm", runtimeVersion: "2.11.1" });
+      } else if (["c", "cpp", "csharp", "rust"].includes(language.id)) {
+        expect(language).toMatchObject({ executionSupported: true, executionEngine: "browser-wasm", runtimeVersion: "0.23.2" });
+      } else if (language.id === "go") {
+        expect(language).toMatchObject({ executionSupported: true, executionEngine: "browser-wasm", runtimeVersion: "0.2.0" });
+      } else if (language.id === "swift") {
+        expect(language).toMatchObject({ executionSupported: true, executionEngine: "browser-wasm", runtimeVersion: "0.1.0" });
+      } else if (language.id === "kotlin") {
+        expect(language).toMatchObject({ executionSupported: true, executionEngine: "browser-wasm", runtimeVersion: "0.4.1" });
+      } else if (language.id === "scala") {
+        expect(language).toMatchObject({ executionSupported: true, executionEngine: "browser-wasm", runtimeVersion: "0.1.2" });
+      } else if (language.id === "dart") {
+        expect(language).toMatchObject({ executionSupported: true, executionEngine: "browser-wasm", runtimeVersion: "0.7.0" });
       } else {
         expect(language).toMatchObject({ executionSupported: false, executionEngine: null, runtimeVersion: null });
         expect(language.securityRestrictions).toContain("Execution is unavailable");
@@ -62,7 +86,7 @@ describe("language catalog", () => {
 
   it("provides starter code for all 18 languages on the legacy Code Lab cards", () => {
     const starterLanguageIds = [
-      "python", "javascript", "sql", "html", "java", "c", "cpp", "csharp", "php", "swift", "kotlin", "typescript",
+      "python", "javascript", "sql", "html", "css", "java", "c", "cpp", "csharp", "php", "swift", "kotlin", "typescript",
       "go", "rust", "scala", "dart", "r", "ruby",
     ];
 

@@ -4,7 +4,7 @@ import { CodeLabWorkspace } from "@/components/code-lab-workspace";
 
 export const metadata: Metadata = {
   title: "Code Lab",
-  description: "Browse programming language metadata and safely edit code snippets in your browser.",
+  description: "Edit and run browser languages locally or compile server languages in an isolated Code Lab sandbox.",
 };
 
 export default async function CodeLabPage() {

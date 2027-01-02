@@ -164,6 +164,14 @@ test("Admin record search aborts a superseded request", async ({ page }) => {
   ] };
   await page.route("**/api/**", async (route) => {
     const requestUrl = new URL(route.request().url());
+    if (requestUrl.pathname === "/api/auth/logout") {
+      await route.fulfill({ status: 401, contentType: "application/json", body: '{"detail":"Authentication required"}' });
+      return;
+    }
+    if (requestUrl.pathname === "/api/auth/login") {
+      await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(principal) });
+      return;
+    }
     if (requestUrl.pathname === "/api/auth/me") {
       await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(principal) });
       return;
@@ -187,6 +195,9 @@ test("Admin record search aborts a superseded request", async ({ page }) => {
     await route.fulfill({ status: 200, contentType: "application/json", body: "[]" });
   });
   await page.goto("/admin/");
+  await page.getByLabel("Super Admin ID or Admin ID").fill("search-e2e");
+  await page.getByLabel("Password").fill("not-a-live-credential");
+  await page.getByRole("button", { name: "Sign in securely" }).click();
   await expect(page.locator("#heading")).toHaveText("Executive overview");
   await page.locator("#nav").getByRole("button", { name: "Events" }).click();
   await page.locator('[data-admin-search="events"]').fill("w");
@@ -202,7 +213,7 @@ test("Admin record search aborts a superseded request", async ({ page }) => {
   expect(await page.locator('[data-admin-search="events"]').inputValue()).toBe("workshop");
 });
 
-test("legacy Code Lab uses verified local runtimes and labels unavailable languages", async ({ page }) => {
+test("legacy Code Lab shows inline language logos without card runtime labels", async ({ page }) => {
   test.setTimeout(120_000);
   const legacySiteBase = process.env.ITCLUB_LEGACY_SITE_URL ?? "http://127.0.0.1:18001";
   const pageErrors: string[] = [];
@@ -211,6 +222,31 @@ test("legacy Code Lab uses verified local runtimes and labels unavailable langua
   const exampleRequests: string[] = [];
   const failedRequests: string[] = [];
   const heavyEditorRequests: string[] = [];
+  const terminalCommands: string[] = [];
+  let terminalResetRequests = 0;
+  await page.route("**/api/local/code-lab/terminal", async (route) => {
+    const request = route.request().postDataJSON() as { command: string };
+    terminalCommands.push(request.command);
+    await route.fulfill({
+      status: 200,
+      headers: { "content-type": "application/x-ndjson" },
+      body: '{"kind":"started"}\n{"kind":"output","text":"Python 3.13.2\\r\\n"}\n{"kind":"complete","exitCode":0}\n',
+    });
+  });
+  await page.route("**/api/local/code-lab/terminal/*", async (route) => {
+    terminalResetRequests += 1;
+    await route.fulfill({ status: 200, json: { reset: true } });
+  });
+  await page.route("**/api/local/code-lab/status", async (route) => route.fulfill({
+    status: 200,
+    json: {
+      dockerAvailable: false,
+      message: "Docker CLI is not installed or is not on PATH.",
+      languages: {
+        C: { available: false, reason: "Pinned image is not installed: gcc:14.3.0-trixie" },
+      },
+    },
+  }));
   page.on("pageerror", (error) => pageErrors.push(error.message));
   page.on("console", (message) => { if (message.type() === "error") browserErrors.push(message.text()); });
   page.on("requestfailed", (request) => failedRequests.push(`${request.url()}: ${request.failure()?.errorText || "failed"}`));
@@ -224,9 +260,34 @@ test("legacy Code Lab uses verified local runtimes and labels unavailable langua
   const pagePolicy = programsResponse?.headers()["content-security-policy"] || "";
   expect(pagePolicy).toContain("'unsafe-eval'");
   expect(pagePolicy).toContain("/assets/vendor/pyodide/");
+  expect(pagePolicy).toContain("/api/local/code-lab/terminal");
+  await expect(page.getByRole("heading", { name: "Choose a language" })).toBeVisible();
+  await expect(page.locator(".language-card")).toHaveCount(18);
+  const expectedCardTitles: Record<string, string> = {
+    Python: "Python Editor", JavaScript: "JavaScript Editor", SQL: "SQL Editor", Java: "Java Compiler", HTML: "HTML Editor",
+    C: "C Compiler", "C++": "C++ Compiler", "C#": "C# Compiler", PHP: "PHP Editor", Swift: "Swift Compiler",
+    Kotlin: "Kotlin Compiler", TypeScript: "TypeScript Compiler", Go: "Go Compiler", Rust: "Rust Compiler",
+    Scala: "Scala Compiler", Dart: "Dart Compiler", R: "R Editor", Ruby: "Ruby Compiler",
+  };
+  await expect(page.locator(".language-card svg.language-logo")).toHaveCount(18);
+  for (const [language, cardTitle] of Object.entries(expectedCardTitles)) {
+    const card = page.locator(`.language-card[data-language="${language}"]`);
+    await expect(card.locator("svg.language-logo")).toHaveAttribute("data-language", language);
+    await expect(card.locator("strong")).toHaveText(cardTitle);
+    await expect(card.locator("strong")).toHaveCSS("white-space", "nowrap");
+    await expect(card).toHaveAccessibleName(`Open ${cardTitle}`);
+    await expect(card.locator(".code-lab-card-runtime")).toHaveCount(0);
+    expect(await card.evaluate((element) => Array.from(element.children, (child) => child.tagName.toLowerCase()))).toEqual(["svg", "strong"]);
+    expect(await card.innerText()).not.toMatch(/Browser Local|Docker Local|Docker file|runtime/i);
+    expect(await card.evaluate((element) => getComputedStyle(element, "::after").content)).toContain("→");
+  }
+  const languageSearch = page.getByRole("searchbox", { name: "Search languages" });
+  await languageSearch.fill("Rust");
+  await expect(page.locator(".language-card:visible")).toHaveCount(1);
+  await languageSearch.fill("");
   const dockerStatusResponse = await page.request.get(new URL("/api/local/code-lab/status", legacySiteBase).toString());
   expect(dockerStatusResponse.ok()).toBe(true);
-  const hasVerifiedDockerRuntime = async (language: string) => (await page.locator(`.language-card[data-language="${language}"]`).innerText()).includes("Docker runtime ready");
+  expect(await dockerStatusResponse.json()).toHaveProperty("languages");
   const workerResponse = await page.request.get(new URL("/code-lab-worker.js", legacySiteBase).toString());
   expect(workerResponse.status()).toBe(200);
   expect(workerResponse.headers()["content-type"]).toMatch(/javascript/);
@@ -247,19 +308,58 @@ test("legacy Code Lab uses verified local runtimes and labels unavailable langua
     expect(layout.scrollWidth, JSON.stringify(layout.overflow)).toBeLessThanOrEqual(width);
   }
   await page.setViewportSize({ width: 1366, height: 900 });
-  await expect(page.getByRole("tab", { name: "Editor" })).toBeVisible();
-  await expect(page.locator(".code-monaco-editor")).toHaveCount(0);
-  const outputTab = page.getByRole("tab", { name: "Output" });
-  await expect(outputTab).toBeVisible();
-  await outputTab.click();
-  await expect(page.locator(".xterm")).toBeVisible();
-  expect(heavyEditorRequests.some((url) => /xterm\./i.test(url))).toBe(true);
-  await page.getByRole("tab", { name: "Editor" }).click();
+  await page.locator('.language-card[data-language="Python"]').click();
+  await expect(page.getByRole("heading", { name: "Python Online Editor" })).toBeVisible();
+  await expect(page.locator(".code-lab-ide-brand img.code-lab-brand-logo")).toHaveAttribute("src", "assets/logo.png");
+  await expect(page.locator(".editor-note, #codeLabPrivacyNotice")).toHaveCount(0);
+  expect(await page.locator("body").innerText()).not.toContain("Do not enter passwords, API keys, or private data.");
+  await expect(page.getByRole("button", { name: "All Languages" })).toBeVisible();
+  await expect(page.locator(".code-lab-file-tab")).toHaveText("main.py");
+  await expect(page.getByRole("separator", { name: "Resize editor and output panels" })).toBeVisible();
+  for (const width of [360, 768, 1366]) {
+    await page.setViewportSize({ width, height: 900 });
+    expect(await page.evaluate(() => document.documentElement.scrollWidth), `workspace at ${width}px`).toBeLessThanOrEqual(width);
+  }
+  await page.setViewportSize({ width: 1366, height: 900 });
+  await page.getByRole("button", { name: "All Languages" }).click();
+  await expect(page.getByRole("heading", { name: "Choose a language" })).toBeVisible();
+  await expect(page).toHaveURL(/programs\.html$/);
+  await page.goto(new URL("/programs.html?lang=python", legacySiteBase).toString());
+  await expect(page.getByRole("heading", { name: "Python Online Editor" })).toBeVisible();
+  await expect(page.getByRole("tab", { name: "Editor", exact: true })).toBeVisible();
   await page.waitForFunction(() => Boolean((window as unknown as { monaco?: { editor?: { getModels?: () => unknown[] } } }).monaco?.editor?.getModels?.().length));
   expect(heavyEditorRequests.some((url) => /monaco\//i.test(url))).toBe(true);
   await expect.poll(() => page.locator(".code-monaco-editor").evaluate((element) => element.getBoundingClientRect().height)).toBeGreaterThanOrEqual(600);
+  const outputTab = page.getByRole("tab", { name: "Output", exact: true });
+  await expect(outputTab).toBeVisible();
+  await outputTab.click();
+  await expect(page.locator(".code-output-terminal .xterm")).toBeVisible();
+  await page.getByRole("tab", { name: "Shell / Console" }).click();
+  await expect(page.locator(".code-output-terminal .xterm")).toBeVisible();
+  const shellTerminal = page.locator(".code-lab-shell-terminal");
+  await page.getByRole("tab", { name: "Terminal", exact: true }).click();
+  await expect(page.locator(".code-lab-terminal-banner")).toContainText("Isolated Docker");
+  await expect(page.getByRole("button", { name: "Clear and restart terminal session" })).toBeVisible();
+  await shellTerminal.locator(".xterm").click();
+  await page.keyboard.type("python --version");
+  await page.keyboard.press("Enter");
+  await expect(shellTerminal.locator(".xterm-rows")).toContainText("Python 3.13.2");
+  await expect(page.locator("#runStatus")).toHaveText("TERMINAL · EXIT 0");
+  expect(terminalCommands).toEqual(["python --version"]);
+  await page.getByRole("button", { name: "Clear and restart terminal session" }).click();
+  await expect(shellTerminal.locator(".xterm-rows")).toContainText("Terminal session cleared");
+  await expect.poll(() => terminalResetRequests).toBe(1);
+  await page.getByRole("tab", { name: "Program output" }).click();
+  expect(heavyEditorRequests.some((url) => /xterm\./i.test(url))).toBe(true);
+  await page.getByRole("tab", { name: "Editor" }).click();
+  await expect(page.locator(".code-monaco-editor")).toBeVisible();
   await page.setViewportSize({ width: 360, height: 800 });
   await expect.poll(() => page.locator(".code-monaco-editor").evaluate((element) => element.getBoundingClientRect().height)).toBeGreaterThanOrEqual(480);
+  await page.getByRole("tab", { name: "Output", exact: true }).click();
+  await expect(page.locator("#codeEditorPanel")).toBeHidden();
+  await expect(page.locator("#codeOutputPanel")).toBeVisible();
+  await page.getByRole("tab", { name: "Editor", exact: true }).click();
+  await expect(page.locator("#codeEditorPanel")).toBeVisible();
   await page.setViewportSize({ width: 1366, height: 900 });
   await expect(page.locator(".language-card")).toHaveCount(18);
   for (const language of ["Python", "JavaScript", "HTML", "SQL"]) {
@@ -268,26 +368,30 @@ test("legacy Code Lab uses verified local runtimes and labels unavailable langua
   for (const language of ["Java", "TypeScript", "PHP", "R", "Ruby"]) {
     const card = page.locator(`.language-card[data-language="${language}"]`);
     await expect(card).toBeEnabled();
-    await expect(card).toContainText("Browser runtime included · runs locally");
+    await expect(card).toHaveAttribute("aria-label", /runs locally in your browser/);
   }
   for (const language of ["C", "C++", "C#", "Swift", "Kotlin", "Go", "Rust", "Scala", "Dart"]) {
     const card = page.locator(`.language-card[data-language="${language}"]`);
     await expect(card).toBeEnabled();
-    if (await hasVerifiedDockerRuntime(language)) await expect(card).toContainText("Docker runtime ready");
-    else await expect(card).toContainText("Local only · Docker runtime unavailable");
+    await expect(card.locator(".code-lab-card-runtime")).toHaveCount(0);
+    await expect(card.locator("svg.language-logo")).toHaveAttribute("data-language", language);
   }
-  await expect(page.getByLabel("Program input")).toHaveCount(0);
+  await expect(page.locator("#codeStdin")).toHaveCount(0);
 
   const setCode = async (source: string) => {
     await page.evaluate((value) => {
       const monaco = (window as unknown as { monaco?: { editor: { getModels: () => Array<{ setValue: (text: string) => void }> } } }).monaco;
       monaco?.editor.getModels()[0]?.setValue(value);
     }, source);
+    await expect.poll(() => page.evaluate(() => {
+      const selectedLanguage = document.getElementById("codeLabWorkspaceTitle")?.getAttribute("data-language");
+      return selectedLanguage ? localStorage.getItem(`itclub-programs-code:${selectedLanguage}`) : null;
+    })).toBe(source);
   };
   const status = page.locator("#runStatus");
-  const terminalRows = page.locator(".xterm .xterm-rows");
+  const terminalRows = page.locator(".code-output-terminal .xterm-rows");
   const enterLine = async (value: string) => {
-    await page.locator(".xterm").click({ position: { x: 45, y: 28 } });
+    await page.locator(".code-output-terminal .xterm").click({ position: { x: 45, y: 28 } });
     if (value) await page.keyboard.type(value);
     await page.keyboard.press("Enter");
   };
@@ -409,12 +513,221 @@ test("legacy Code Lab uses verified local runtimes and labels unavailable langua
   await expect(page.locator(".monaco-editor")).toBeVisible();
   await page.locator('.language-card[data-language="Java"]').click();
   await expect(page.locator("#editorLanguage")).toHaveText("Java");
-  await setCode('public class Main { public static void main(String[] args) { System.out.println("Java browser runtime"); } }');
+  const javaStarter = await page.evaluate(() => (window as unknown as { monaco: { editor: { getModels: () => Array<{ getValue: () => string }> } } }).monaco.editor.getModels()[0].getValue());
+  expect(javaStarter.split(/\r?\n/)).toHaveLength(6);
+  expect(javaStarter).toContain("    public static void main");
+  await expect(page.locator(".code-lab-file-tab")).toHaveText("Main.java");
+  await page.locator("#codeFormat").click();
+  await expect.poll(() => page.evaluate(() => (window as unknown as { monaco: { editor: { getModels: () => Array<{ getValue: () => string }> } } }).monaco.editor.getModels()[0].getValue())).toContain("\n    public static void main");
+  await setCode('import java.util.Scanner;\n// public class Fake {}\npublic class LargestOfThree {\n public static void main(String[] args) {\n  Scanner in = new Scanner(System.in);\n  System.out.println(in.nextInt());\n }\n}');
+  await expect(page.locator(".code-lab-file-tab")).toHaveText("LargestOfThree.java");
+  await expect(page.getByLabel("Java program input")).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Run Java with input" })).toHaveCount(0);
   await startRun();
+  await expect(status).toHaveText("WAITING FOR INPUT", { timeout: 120_000 });
+  await expect(terminalRows).not.toContainText("Program is waiting for input");
+  await expect(terminalRows).not.toContainText("No token available");
+  await enterLine("10");
   await expect(status).toHaveText("COMPLETED", { timeout: 120_000 });
-  await expect(terminalRows).toContainText("Java browser runtime");
+  await expect(terminalRows).toContainText("10");
+  await expect(terminalRows).not.toContainText("docker pull");
+
+  await page.getByRole("button", { name: "All Languages" }).click();
+  await page.locator('.language-card[data-language="C"]').click();
+  await expect(page.locator("#editorLanguage")).toHaveText("C");
+  const cStarter = await page.evaluate(() => (window as unknown as { monaco: { editor: { getModels: () => Array<{ getValue: () => string }> } } }).monaco.editor.getModels()[0].getValue());
+  expect(cStarter.split(/\r?\n/).length).toBeGreaterThan(8);
+  expect(cStarter).toContain('scanf("%d %d %d", &a, &b, &c)');
+  await page.locator("#codeFormat").click();
+  await expect.poll(() => page.evaluate(() => (window as unknown as { monaco: { editor: { getModels: () => Array<{ getValue: () => string }> } } }).monaco.editor.getModels()[0].getValue())).toContain("\n    if (scanf");
+  await expect(page.locator(".code-lab-runtime-status")).toHaveText("Browser Local · Ready", { timeout: 120_000 });
+  await expect(page.locator(".code-lab-runtime-status")).toHaveAttribute("title", /Clang and the WASI program run locally/);
   expect(compilerRequests).toEqual([]);
   expect(pageErrors).toEqual([]);
+});
+
+test("legacy Code Lab compiles and runs C locally with stdin, standard libraries, diagnostics, and Stop", async ({ page }) => {
+  test.setTimeout(360_000);
+  const legacySiteBase = process.env.ITCLUB_LEGACY_SITE_URL ?? "http://127.0.0.1:18001";
+  const failedFetchErrors: string[] = [];
+  const failedCompilerAssets: string[] = [];
+  page.on("console", (message) => {
+    if (message.type() === "error" && /failed to fetch/i.test(message.text())) failedFetchErrors.push(message.text());
+  });
+  page.on("requestfailed", (request) => {
+    if (/\/code-lab-worker\.js|\/assets\/vendor\/yowasp-clang\//.test(request.url())) {
+      failedCompilerAssets.push(`${request.url()}: ${request.failure()?.errorText || "failed"}`);
+    }
+  });
+  await page.goto(new URL("/programs.html?lang=c", legacySiteBase).toString());
+  await expect(page.getByRole("heading", { name: "C Online Compiler" })).toBeVisible();
+  await expect(page.locator(".code-lab-runtime-status")).toHaveText("Browser Local · Ready", { timeout: 120_000 });
+  await page.getByRole("tab", { name: "Terminal", exact: true }).click();
+  await expect(page.locator(".code-lab-terminal-banner")).toContainText("browser worker");
+  await expect(page.locator(".code-lab-terminal-banner")).toContainText("does not expose a system shell");
+  await page.getByRole("tab", { name: "Shell / Console" }).click();
+
+  const setCode = async (source: string) => {
+    await page.evaluate((value) => {
+      const monaco = (window as unknown as { monaco: { editor: { getModels: () => Array<{ setValue: (text: string) => void }> } } }).monaco;
+      monaco.editor.getModels()[0].setValue(value);
+    }, source);
+  };
+  const status = page.locator("#runStatus");
+  const terminalRows = page.locator(".code-output-terminal .xterm-rows");
+  await setCode('#include <stdio.h>\nint main(void){for(int i=0;i<2;i++){printf("%d",i);}return 0;}');
+  await page.locator("#codeFormat").click();
+  await expect.poll(() => page.evaluate(() => (window as unknown as { monaco: { editor: { getModels: () => Array<{ getValue: () => string }> } } }).monaco.editor.getModels()[0].getValue())).toContain("\n    for(int i=0;i<2;i++) {");
+  await setCode('#include <stdio.h>\nint main(void) {\n    printf("Hello, World!\\nEnter three integers: ");\n    int a, b, c;\n    if (scanf("%d %d %d", &a, &b, &c) != 3) return 1;\n    printf("Largest: %d\\n", a > b ? (a > c ? a : c) : (b > c ? b : c));\n    return 0;\n}');
+  await page.locator("#runCode").click();
+  await expect(status).toHaveText("WAITING FOR INPUT", { timeout: 120_000 });
+  await expect(terminalRows).toContainText("Hello, World!");
+  await expect(terminalRows).toContainText("Enter three integers:");
+  await page.locator(".code-output-terminal .xterm").click({ position: { x: 45, y: 28 } });
+  await page.keyboard.type("3 9 2");
+  await page.keyboard.press("Enter");
+  await expect(status).toHaveText("COMPLETED", { timeout: 120_000 });
+  await expect(terminalRows).toContainText("Largest: 9");
+
+  await page.locator("#codeLabCFiles").setInputFiles([
+    { name: "helpers.h", mimeType: "text/plain", buffer: Buffer.from("typedef struct { int key; } Item;\nint compare_items(const void *left, const void *right);\nlong fibonacci(unsigned int n);\n") },
+    { name: "helpers.c", mimeType: "text/plain", buffer: Buffer.from('#include "helpers.h"\nint compare_items(const void *left, const void *right) { return ((const Item *)left)->key - ((const Item *)right)->key; }\nlong fibonacci(unsigned int n) { return n < 2 ? (long)n : fibonacci(n - 1) + fibonacci(n - 2); }\n') },
+  ]);
+  await expect(page.locator(".code-lab-c-files-summary")).toContainText("helpers.c, helpers.h");
+  await setCode('#include <math.h>\n#include <stdio.h>\n#include <stdlib.h>\n#include "helpers.h"\nint main(void) {\n    const int seed[] = {7, 1, 9, 3, 5};\n    const size_t count = sizeof(seed) / sizeof(seed[0]);\n    Item *items = calloc(count, sizeof(*items));\n    if (!items) return 2;\n    for (size_t i = 0; i < count; ++i) items[i].key = seed[i];\n    qsort(items, count, sizeof(*items), compare_items);\n    printf("sorted: %d %d %d %d %d; sqrt: %.0f; fib: %ld\\n", items[0].key, items[1].key, items[2].key, items[3].key, items[4].key, sqrt(81.0), fibonacci(10));\n    free(items);\n    return 0;\n}');
+  await page.locator("#runCode").click();
+  await expect(status).toHaveText("COMPLETED", { timeout: 120_000 });
+  await expect(terminalRows).toContainText("sorted: 1 3 5 7 9; sqrt: 9; fib: 55");
+  await page.locator(".code-lab-c-files-clear").click();
+
+  await setCode('#include <stdio.h>\nint main(void) {\n    printf("missing semicolon")\n    return 0;\n}');
+  await page.locator("#runCode").click();
+  await expect(status).toHaveText("ERROR", { timeout: 120_000 });
+  await expect(terminalRows).toContainText("main.c:3:");
+  await expect(terminalRows).not.toContainText("[object Object]");
+
+  await setCode("int main(void) { while (1) {} }");
+  await page.locator("#runCode").click();
+  await expect(status).toHaveText("RUNNING", { timeout: 120_000 });
+  await page.locator("#codeRunCancel").click();
+  await expect(status).toHaveText("CANCELLED");
+  expect(failedFetchErrors).toEqual([]);
+  expect(failedCompilerAssets).toEqual([]);
+});
+
+test("legacy Code Lab compiles Java classes, collections, stdin, and syntax diagnostics in browser WASM", async ({ page }) => {
+  test.setTimeout(360_000);
+  const legacySiteBase = process.env.ITCLUB_LEGACY_SITE_URL ?? "http://127.0.0.1:18001";
+  await page.goto(new URL("/programs.html?lang=java", legacySiteBase).toString());
+  await expect(page.getByRole("heading", { name: "Java Online Compiler" })).toBeVisible();
+  await expect(page.locator(".code-lab-runtime-status")).toHaveText("Browser Local · Ready", { timeout: 120_000 });
+
+  const setCode = async (source: string) => {
+    await page.evaluate((value) => {
+      const monaco = (window as unknown as { monaco: { editor: { getModels: () => Array<{ setValue: (text: string) => void }> } } }).monaco;
+      monaco.editor.getModels()[0].setValue(value);
+    }, source);
+  };
+  const status = page.locator("#runStatus");
+  const terminalRows = page.locator(".code-output-terminal .xterm-rows");
+  const enterConsoleLine = async (value: string) => {
+    await page.locator(".code-output-terminal .xterm").click({ position: { x: 45, y: 28 } });
+    await page.keyboard.type(value);
+    await page.keyboard.press("Enter");
+  };
+
+  await expect(page.getByLabel("Java program input")).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Run Java with input" })).toHaveCount(0);
+  await expect(page.locator(".code-lab-runtime-status")).toHaveText("Browser Local · Ready");
+  await setCode('import java.util.Scanner;\npublic class LargestOfThree {\n    public static void main(String[] args) {\n        Scanner input = new Scanner(System.in);\n        System.out.print("Enter the first number: ");\n        double a = input.nextDouble();\n        System.out.print("Enter the second number: ");\n        double b = input.nextDouble();\n        System.out.print("Enter the third number: ");\n        double c = input.nextDouble();\n        System.out.println("The largest number is: " + Math.max(a, Math.max(b, c)));\n    }\n}');
+  await expect(page.locator(".code-lab-file-tab")).toHaveText("LargestOfThree.java");
+  await page.locator("#runCode").click();
+  await expect(status).toHaveText("WAITING FOR INPUT", { timeout: 120_000 });
+  await expect(terminalRows).toContainText("Enter the first number:");
+  await expect(terminalRows).not.toContainText("Program is waiting for input");
+  await enterConsoleLine("10");
+  await expect(terminalRows).toContainText("Enter the second number:");
+  await expect(status).toHaveText("RUNNING", { timeout: 120_000 });
+  await expect(status).toHaveText("WAITING FOR INPUT");
+  await enterConsoleLine("20 30");
+  await expect(status).toHaveText("COMPLETED", { timeout: 120_000 });
+  await expect(terminalRows).toContainText("10");
+  await expect(terminalRows).toContainText("20 30");
+  await expect(terminalRows).toContainText("Enter the third number:");
+  await expect(terminalRows).toContainText("The largest number is: 30.0");
+  await expect(terminalRows).not.toContainText("Program is waiting for input");
+  await expect(terminalRows).not.toContainText("docker pull");
+
+  await setCode('import java.util.ArrayList;\nimport java.util.HashMap;\nclass ScoreBook {\n    private final ArrayList<String> members = new ArrayList<>();\n    private final HashMap<String, Integer> scores = new HashMap<>();\n    void add(String name, int score) { members.add(name); scores.put(name, score); }\n    int total() { int value = 0; for (String name : members) value += scores.get(name); return value; }\n}\npublic class ClubScores {\n    static int fibonacci(int n) { return n < 2 ? n : fibonacci(n - 1) + fibonacci(n - 2); }\n    public static void main(String[] args) {\n        try {\n            ScoreBook book = new ScoreBook();\n            book.add("Ada", 42);\n            book.add("Grace", 58);\n            System.out.println("Members: 2, total: " + book.total() + ", fib: " + fibonacci(10));\n        } catch (RuntimeException error) {\n            System.out.println("Unexpected: " + error.getMessage());\n        }\n    }\n}');
+  await expect(page.locator(".code-lab-file-tab")).toHaveText("ClubScores.java");
+  await page.locator("#runCode").click();
+  await expect(status).toHaveText("COMPLETED", { timeout: 120_000 });
+  await expect(terminalRows).toContainText("Members: 2, total: 100, fib: 55");
+
+  await setCode('public class SyntaxIssue {\n    public static void main(String[] args) {\n        System.out.println("missing semicolon")\n    }\n}');
+  await page.locator("#runCode").click();
+  await expect(status).toHaveText("ERROR", { timeout: 120_000 });
+  await expect(terminalRows).toContainText("SyntaxIssue.java:3:");
+  await expect(terminalRows).not.toContainText("[object Object]");
+});
+
+test("legacy Code Lab theme switcher updates the hub, workspace, Monaco, and console", async ({ page }) => {
+  test.setTimeout(60_000);
+  const legacySiteBase = process.env.ITCLUB_LEGACY_SITE_URL ?? "http://127.0.0.1:18001";
+  await page.addInitScript(() => localStorage.removeItem("it-club-theme"));
+  await page.goto(new URL("/programs.html", legacySiteBase).toString());
+
+  const pythonCard = page.locator('.language-card[data-language="Python"]');
+  const languageGrid = page.locator(".language-grid");
+  await expect(page.getByRole("heading", { name: "Choose a language" })).toBeVisible();
+  const gridColumnCount = async () => (await languageGrid.evaluate((grid) => getComputedStyle(grid).gridTemplateColumns)).split(/\s+/).length;
+  expect(await gridColumnCount()).toBe(4);
+  await expect(pythonCard.locator("strong")).toHaveText("Python Editor");
+  await expect(pythonCard.locator("strong")).toHaveCSS("white-space", "nowrap");
+  await expect(pythonCard.locator(".code-lab-card-runtime")).toHaveCount(0);
+  await expect(pythonCard.locator("svg.language-logo")).toBeVisible();
+  await expect(pythonCard).toHaveCSS("display", "flex");
+  await expect(pythonCard).toHaveCSS("flex-direction", "row");
+  await page.setViewportSize({ width: 1100, height: 900 });
+  expect(await gridColumnCount()).toBe(4);
+  await page.setViewportSize({ width: 1099, height: 900 });
+  expect(await gridColumnCount()).toBe(2);
+  await page.setViewportSize({ width: 768, height: 900 });
+  expect(await gridColumnCount()).toBe(2);
+  await page.setViewportSize({ width: 600, height: 900 });
+  expect(await gridColumnCount()).toBe(1);
+  await page.setViewportSize({ width: 480, height: 900 });
+  expect(await gridColumnCount()).toBe(1);
+  await page.setViewportSize({ width: 360, height: 900 });
+  expect(await gridColumnCount()).toBe(1);
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await expect(pythonCard).toHaveCSS("background-color", "rgb(20, 31, 46)");
+  await page.locator("#themeToggle").click();
+  await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
+  await expect(pythonCard).toHaveCSS("background-color", "rgb(255, 255, 255)");
+  await expect.poll(() => page.evaluate(() => localStorage.getItem("it-club-theme"))).toBe("light");
+
+  await pythonCard.click();
+  await expect(page.locator(".code-lab-theme-toggle")).toBeVisible();
+  await expect(page.locator(".monaco-editor")).toHaveClass(/(^|\s)vs(\s|$)/);
+  await expect(page.locator("#codeEditorPanel")).toHaveCSS("background-color", "rgb(255, 255, 255)");
+
+  await page.locator("#codeOutputTab").click();
+  await expect(page.locator(".code-output-terminal .xterm")).toBeVisible();
+  await expect(page.locator(".code-output-terminal")).toHaveCSS("background-color", "rgb(248, 250, 252)");
+  await page.getByRole("tab", { name: "Terminal", exact: true }).click();
+  await expect(page.locator(".code-lab-shell-terminal")).toHaveCSS("background-color", "rgb(248, 250, 252)");
+  await page.locator(".code-lab-theme-toggle").click();
+  await expect(page.locator("html")).not.toHaveAttribute("data-theme");
+  await expect(page.locator(".monaco-editor")).toHaveClass(/(^|\s)vs-dark(\s|$)/);
+  await expect(page.locator(".code-lab-shell-terminal")).toHaveCSS("background-color", "rgb(8, 13, 21)");
+  await page.getByRole("tab", { name: "Program output" }).click();
+  await expect(page.locator(".code-output-terminal")).toHaveCSS("background-color", "rgb(8, 13, 21)");
+  await expect.poll(() => page.evaluate(() => localStorage.getItem("it-club-theme"))).toBe("dark");
+
+  await page.getByRole("button", { name: "All Languages" }).click();
+  await expect(page.getByRole("heading", { name: "Choose a language" })).toBeVisible();
+  await expect(pythonCard).toHaveCSS("background-color", "rgb(20, 31, 46)");
 });
 
 test("admin login uses server auth and debounces record search", async ({ page }) => {

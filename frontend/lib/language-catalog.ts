@@ -1,4 +1,17 @@
-import { PYODIDE_RUNTIME_VERSION, TYPESCRIPT_RUNTIME_VERSION } from "./code-lab-runtime";
+import {
+  CODE_PLAYPAD_RUNTIME_VERSION,
+  DART_WASM_RUNTIME_VERSION,
+  GO_TOOLCHAIN_VERSION,
+  KOTLIN_WASM_RUNTIME_VERSION,
+  PHP_WASM_RUNTIME_VERSION,
+  PYODIDE_RUNTIME_VERSION,
+  RUBY_WASM_RUNTIME_VERSION,
+  SCALA_WASM_RUNTIME_VERSION,
+  SQLJS_RUNTIME_VERSION,
+  SWIFT_WASM_RUNTIME_VERSION,
+  TYPESCRIPT_RUNTIME_VERSION,
+  WEBR_RUNTIME_VERSION,
+} from "./code-lab-runtime";
 
 export interface LanguageEntry {
   displayName: string;
@@ -8,7 +21,8 @@ export interface LanguageEntry {
   syntaxHighlightingId: string;
   editorMode: "javascript" | "html" | "css" | "python" | "sql" | "json" | "plain";
   executionSupported: boolean;
-  executionEngine: "browser-worker" | "typescript-worker" | "pyodide" | null;
+  executionEngine: "browser-worker" | "typescript-worker" | "pyodide" | "browser-wasm" | "html-preview" | null;
+  backendExecutionSupported: boolean;
   runtimeVersion: string | null;
   securityRestrictions: string;
   documentationUrl: string;
@@ -271,6 +285,10 @@ const editorModeById: Readonly<Record<string, LanguageEntry["editorMode"]>> = {
   json: "json",
 };
 
+const backendExecutionLanguageIds = new Set([
+  "python", "java", "c", "cpp", "csharp", "php", "go", "rust", "ruby", "r", "kotlin", "scala", "dart", "swift",
+]);
+
 const documentationUrls: Readonly<Record<string, string>> = {
   html: "https://developer.mozilla.org/docs/Web/HTML",
   css: "https://developer.mozilla.org/docs/Web/CSS",
@@ -306,7 +324,10 @@ export const languageCatalog: readonly LanguageEntry[] = languageGroups.flatMap(
     const id = languageId(displayName);
     const executionEngine = id === "python"
       ? "pyodide"
-      : id === "typescript" ? "typescript-worker" : ["javascript", "java"].includes(id) ? "browser-worker" : null;
+      : id === "typescript" ? "typescript-worker"
+      : id === "html" || id === "css" ? "html-preview"
+      : ["sql", "php", "r", "ruby", "c", "cpp", "csharp", "swift", "kotlin", "go", "rust", "scala", "dart"].includes(id) ? "browser-wasm"
+      : ["javascript", "java"].includes(id) ? "browser-worker" : null;
     return {
       displayName,
       id,
@@ -316,10 +337,48 @@ export const languageCatalog: readonly LanguageEntry[] = languageGroups.flatMap(
       editorMode: editorModeById[id] ?? "plain",
       executionSupported: executionEngine !== null,
       executionEngine,
-      runtimeVersion: id === "python" ? PYODIDE_RUNTIME_VERSION : id === "typescript" ? TYPESCRIPT_RUNTIME_VERSION : id === "java" ? "25" : null,
+      backendExecutionSupported: backendExecutionLanguageIds.has(id),
+      runtimeVersion: id === "python" ? PYODIDE_RUNTIME_VERSION
+        : id === "typescript" ? TYPESCRIPT_RUNTIME_VERSION
+        : id === "java" ? "25"
+        : id === "sql" ? SQLJS_RUNTIME_VERSION
+        : id === "php" ? PHP_WASM_RUNTIME_VERSION
+        : id === "r" ? WEBR_RUNTIME_VERSION
+        : id === "ruby" ? RUBY_WASM_RUNTIME_VERSION
+        : ["c", "cpp", "csharp", "rust"].includes(id) ? CODE_PLAYPAD_RUNTIME_VERSION
+        : id === "go" ? GO_TOOLCHAIN_VERSION
+        : id === "swift" ? SWIFT_WASM_RUNTIME_VERSION
+        : id === "kotlin" ? KOTLIN_WASM_RUNTIME_VERSION
+        : id === "scala" ? SCALA_WASM_RUNTIME_VERSION
+        : id === "dart" ? DART_WASM_RUNTIME_VERSION
+        : null,
       securityRestrictions: executionEngine
-        ? id === "java"
+        ? backendExecutionLanguageIds.has(id)
+          ? id === "swift"
+            ? "When the Flask sandbox service is configured, runs in Linux Swift 6. macOS/iOS SDKs, Apple frameworks, simulators, and signing need a dedicated macOS runner. Without the service, the existing browser WebAssembly toolchain is available."
+            : "Uses the queued Flask runner when configured: fresh network-disabled Docker containers with read-only root filesystems, a non-root user, and CPU, memory, PID, compile, run, and output limits. The existing browser runtime remains available as a local fallback."
+          : id === "java"
           ? "Compiles and runs Java locally with a pinned WebAssembly toolchain. No remote compiler is used; browser memory is not hard-capped and this is not a hostile-code sandbox."
+          : ["c", "cpp", "csharp", "go", "rust"].includes(id)
+          ? id === "go"
+            ? "Compiles and runs Go 1.27 in a browser Worker with a pinned WebAssembly toolchain served by this app. Input is prefilled; the first run downloads the compiler assets."
+            : id === "rust"
+            ? "Compiles and runs Rust in a browser Worker using an experimental WebAssembly toolchain. Input is prefilled; the first run downloads compiler assets."
+            : `Compiles and runs ${displayName} in a browser Worker using WebAssembly. Input is prefilled; the first run downloads compiler assets. No remote compile service receives the source.`
+          : id === "swift"
+          ? "Compiles and runs Swift in a browser Worker using WebAssembly. The first run downloads a large compiler toolchain; macros and interactive input are unavailable."
+          : id === "kotlin"
+          ? "Compiles and runs Kotlin in a browser Worker using WebAssembly. Requires a browser with WasmGC; stdin is supplied before execution."
+          : id === "scala"
+          ? "Compiles and runs Scala 3 in a browser Worker using WebAssembly. Requires Chrome or Edge 137+ with JSPI; stdin is supplied before execution."
+          : id === "dart"
+          ? "Compiles and runs Dart locally with the DartPad WebAssembly SDK inside a sandboxed browser frame."
+          : id === "html" || id === "css"
+          ? "Renders HTML/CSS in a sandboxed browser preview on this device. The preview has no access to the Code Lab page's origin."
+          : id === "sql"
+          ? "Runs SQL against a fresh in-memory SQLite database in a browser Worker. No remote database receives source or input."
+          : id === "php" || id === "r" || id === "ruby"
+          ? `Runs locally in a browser Worker with a pinned ${displayName} WebAssembly runtime. No remote compiler is used; browser memory is not hard-capped and this is not a hostile-code sandbox.`
           : id === "typescript"
           ? "Transpiles TypeScript locally in a browser Worker and runs the JavaScript there; semantic type checking and imported modules are not supported. No remote compiler is used; browser memory is not hard-capped and this is not a hostile-code sandbox."
           : "Runs in a browser Worker on this device. No remote compiler is used; browser memory is not hard-capped and this is not a hostile-code sandbox."
@@ -334,7 +393,7 @@ export const languageCategories = [...new Set(languageCatalog.map(({ category })
 
 export function getStarterCode(languageId: string): string {
   const starters: Readonly<Record<string, string>> = {
-    python: 'print("Hello, IT Club!")\n',
+    python: '# Python compiler (interpreter)\n# Write and run Python in the IT Club Code Lab.\n\nprint("Hello, IT Club!")\n',
     javascript: 'const message = "Hello, IT Club!";\nconsole.log(message);\n',
     typescript: 'const message: string = "Hello, IT Club!";\nconsole.log(message);\n',
     java: 'public class Main {\n  public static void main(String[] args) {\n    System.out.println("Hello, IT Club!");\n  }\n}\n',
@@ -353,6 +412,7 @@ export function getStarterCode(languageId: string): string {
     jsx: 'export default function App() {\n  return <h1>Hello, IT Club!</h1>;\n}\n',
     tsx: 'export default function App() {\n  return <h1>Hello, IT Club!</h1>;\n}\n',
     html: '<!doctype html>\n<html lang="en">\n  <body>\n    <h1>Hello, IT Club!</h1>\n  </body>\n</html>\n',
+    css: 'body {\n  font-family: system-ui, sans-serif;\n  padding: 2rem;\n  color: #1d2733;\n}\n\nh1 {\n  color: #2762ca;\n}\n',
     sql: "SELECT 'Hello, IT Club!' AS message;\n",
     json: '{\n  "message": "Hello, IT Club!"\n}\n',
   };

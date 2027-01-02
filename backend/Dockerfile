@@ -46,6 +46,7 @@ COPY --from=code-lab-assets --chown=app:app /vendor/node_modules/@ruby/3.4-wasm-
 COPY --from=code-lab-assets --chown=app:app /vendor/node_modules/@ruby/wasm-wasi /app/site/assets/vendor/ruby/wasm-wasi/2.11.1
 COPY --from=code-lab-assets --chown=app:app /vendor/node_modules/@bjorn3/browser_wasi_shim /app/site/assets/vendor/browser-wasi-shim/0.4.2
 COPY --from=code-lab-assets --chown=app:app /vendor/node_modules/php-cli-wasm /app/site/assets/vendor/php-cli-wasm/0.2.0
+COPY --from=code-lab-assets --chown=app:app /vendor/node_modules/@yowasp/clang /app/site/assets/vendor/yowasp-clang/21.1.4-3
 COPY --from=code-lab-assets --chown=app:app /vendor/node_modules/typescript/LICENSE.txt /app/site/assets/vendor/licenses/typescript-5.9.3.txt
 COPY --from=code-lab-assets --chown=app:app /vendor/node_modules/php-cli-wasm/LICENSE /app/site/assets/vendor/licenses/php-cli-wasm-0.2.0-apache.txt
 COPY --from=code-lab-assets --chown=app:app /vendor/node_modules/php-cli-wasm/LICENSE-GPL /app/site/assets/vendor/licenses/php-cli-wasm-0.2.0-gpl.txt

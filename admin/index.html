@@ -9,22 +9,24 @@
   <link rel="stylesheet" href="admin.css">
   <link rel="stylesheet" href="admin-preview.css">
   <link rel="stylesheet" href="control-center.css">
+  <link rel="stylesheet" href="dashboard-enhancements.css?v=dashboard-v1">
   <link rel="stylesheet" href="gallery-admin.css">
 </head>
 <body>
   <main class="console-shell">
     <header class="console-header">
       <div class="console-title"><img src="../assets/logo.png" alt=""><div><span class="eyebrow">IT CLUB · SECURE OPERATIONS</span><h1>Super Admin Control Center</h1></div></div>
-      <div class="console-header-actions"><button id="commandButton" class="secondary" type="button" aria-label="Quick search sections">Quick search <kbd>Ctrl K</kbd></button><button id="themeToggle" class="secondary" type="button" aria-label="Toggle light or dark mode">Light / dark</button><button id="logout" class="secondary hidden" type="button">Sign out</button></div>
+      <div class="console-header-actions"><button id="commandButton" class="secondary" type="button" aria-label="Quick search sections">Quick search <kbd>Ctrl K</kbd></button><button id="themeToggle" class="secondary" type="button" aria-label="Toggle light or dark mode">Light / dark</button><button id="logout" class="danger-button hidden" type="button">Exit / Lock Dashboard</button></div>
     </header>
     <section id="login" class="panel console-login">
       <span class="eyebrow">AUTHENTICATED ACCESS</span><h2>Administrator sign in</h2>
       <form id="loginForm">
         <label>Super Admin ID or Admin ID<input name="username" autocomplete="username" maxlength="80" required></label>
-        <label>Password<input name="password" type="password" autocomplete="current-password" maxlength="256" required></label>
+        <label for="passwordField">Password</label><div class="password-field"><input id="passwordField" name="password" type="password" autocomplete="current-password" maxlength="256" required><button id="togglePassword" class="secondary" type="button" aria-pressed="false">Show password</button></div>
         <details><summary>Use an authenticator code</summary><label>Authenticator code<input name="totp_code" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" autocomplete="one-time-code"></label></details>
-        <button type="submit">Sign in securely</button><p id="loginError" class="error" role="alert"></p>
+        <button type="submit" disabled>Sign in securely</button><p id="loginError" class="error" role="alert"></p>
       </form>
+      <p class="login-demo-hint"><strong>Local testing setup:</strong> use the Super Admin credentials configured in <code>backend/.env</code>. The dashboard never displays or ships a real administrator password.</p>
       <p><a href="../password-reset.html">Forgot your password?</a></p>
     </section>
     <section id="app" class="admin-layout hidden" aria-label="IT Club administration">
@@ -44,6 +46,6 @@
   <script src="recycle.js?v=control-center-v1"></script>
   <script src="media.js?v=control-center-v2"></script>
   <script src="gallery.js?v=gallery-v2"></script>
-  <script src="app.js?v=control-center-v2"></script>
+  <script src="app.js?v=control-center-v3"></script>
 </body>
 </html>

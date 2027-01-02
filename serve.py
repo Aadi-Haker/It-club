@@ -30,6 +30,7 @@ STATIC_ASSET_SUFFIXES = {
     ".pdf",
     ".png",
     ".svg",
+    ".tar",
     ".ttf",
     ".txt",
     ".wasm",
@@ -96,6 +97,7 @@ RUBY_WASI_ASSET_PREFIX = "/assets/vendor/ruby/wasm-wasi/2.11.1/"
 WASI_SHIM_ASSET_PREFIX = "/assets/vendor/browser-wasi-shim/0.4.2/"
 PHP_CLI_WASM_ASSET_PREFIX = "/assets/vendor/php-cli-wasm/0.2.0/"
 JAVA_WASM_ASSET_PREFIX = "/assets/vendor/java-wasm/0.1.0/"
+CLANG_WASM_ASSET_PREFIX = "/assets/vendor/yowasp-clang/21.1.4-3/"
 CODE_LAB_VENDOR_PREFIXES = (
     MONACO_ASSET_PREFIX,
     PYODIDE_ASSET_PREFIX,
@@ -106,8 +108,9 @@ CODE_LAB_VENDOR_PREFIXES = (
     WASI_SHIM_ASSET_PREFIX,
     PHP_CLI_WASM_ASSET_PREFIX,
     JAVA_WASM_ASSET_PREFIX,
+    CLANG_WASM_ASSET_PREFIX,
 )
-CODE_LAB_VENDOR_SUFFIXES = {".bin", ".css", ".data", ".gif", ".js", ".json", ".mjs", ".png", ".svg", ".ttf", ".wasm", ".webp", ".woff", ".woff2", ".zip"}
+CODE_LAB_VENDOR_SUFFIXES = {".bin", ".css", ".data", ".gif", ".js", ".json", ".mjs", ".png", ".svg", ".tar", ".ttf", ".wasm", ".webp", ".woff", ".woff2", ".zip"}
 SITEMAP_PATHS = ("/", "/events.html", "/programs.html", "/team.html", "/results.html", "/community.html", "/join.html", "/gallery.html", "/privacy.html")
 
 
@@ -123,7 +126,12 @@ def build_sitemap(base_url):
 
 
 class ITClubRequestHandler(SimpleHTTPRequestHandler):
-    extensions_map = {**SimpleHTTPRequestHandler.extensions_map, ".js": "text/javascript", ".mjs": "text/javascript"}
+    extensions_map = {
+        **SimpleHTTPRequestHandler.extensions_map,
+        ".js": "text/javascript",
+        ".mjs": "text/javascript",
+        ".wasm": "application/wasm",
+    }
 
     def translate_path(self, path):
         request_path = urlsplit(path).path
@@ -152,6 +160,7 @@ class ITClubRequestHandler(SimpleHTTPRequestHandler):
                 WASI_SHIM_ASSET_PREFIX: ("assets/vendor/browser-wasi-shim/0.4.2", "frontend/node_modules/@bjorn3/browser_wasi_shim"),
                 PHP_CLI_WASM_ASSET_PREFIX: ("assets/vendor/php-cli-wasm/0.2.0", "frontend/node_modules/php-cli-wasm"),
                 JAVA_WASM_ASSET_PREFIX: ("assets/vendor/java-wasm/0.1.0",),
+                CLANG_WASM_ASSET_PREFIX: ("frontend/node_modules/@yowasp/clang",),
             }[vendor_prefix]
             for root in roots:
                 resolved_root = (site_root / root).resolve()
@@ -244,13 +253,13 @@ class ITClubRequestHandler(SimpleHTTPRequestHandler):
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Referrer-Policy", "strict-origin-when-cross-origin")
         request_path = urlsplit(self.path).path
-        if request_path in {"/programs.html", "/code-runner.html", f"{JAVA_WASM_ASSET_PREFIX}worker-java.js"}:
+        if request_path in {"/programs.html", "/code-runner.html", "/code-lab-worker.js", f"{JAVA_WASM_ASSET_PREFIX}worker-java.js"}:
             self.send_header("Cross-Origin-Embedder-Policy", "require-corp")
         if request_path == "/programs.html":
             self.send_header("Cross-Origin-Opener-Policy", "same-origin")
         if request_path == "/code-runner.js" or request_path.startswith(("/assets/vendor/pyodide/", "/assets/vendor/sqljs/")):
             self.send_header("Cross-Origin-Resource-Policy", "cross-origin")
-        elif request_path.startswith(("/assets/vendor/typescript/", WEBR_ASSET_PREFIX, RUBY_ASSET_PREFIX, RUBY_WASI_ASSET_PREFIX, WASI_SHIM_ASSET_PREFIX, PHP_CLI_WASM_ASSET_PREFIX, JAVA_WASM_ASSET_PREFIX)):
+        elif request_path.startswith(("/assets/vendor/typescript/", WEBR_ASSET_PREFIX, RUBY_ASSET_PREFIX, RUBY_WASI_ASSET_PREFIX, WASI_SHIM_ASSET_PREFIX, PHP_CLI_WASM_ASSET_PREFIX, JAVA_WASM_ASSET_PREFIX, CLANG_WASM_ASSET_PREFIX)):
             self.send_header("Cross-Origin-Resource-Policy", "same-origin")
         page_path = Path(self.translate_path(request_path))
         if page_path.is_dir() and (page_path / "index.html").is_file():

@@ -9,6 +9,12 @@ Browser compiler file: 9,112,572 bytes (9.11 MB).
 License text: /assets/vendor/licenses/typescript-5.9.3.txt
 Source: https://github.com/microsoft/TypeScript
 
+Clang / LLVM for C (YoWASP) 21.1.4-3
+The @yowasp/clang npm package declares ISC. The installed package is about 100 MB unpacked; it includes the WASM-hosted Clang/LLD toolchain and WASI sysroot. The compiler is loaded only when C is run and is served from this site, not a CDN.
+Package: frontend/node_modules/@yowasp/clang
+Package license and upstream notices: inspect the pinned package files and metadata.
+Source: https://github.com/YoWASP/clang
+
 webR 0.6.1 (R)
 License: webR distribution binaries are under GPL-3.0; its bundled license lists third-party components with their own licenses and notices.
 npm archive: 37,801,241 bytes (37.80 MB); unpacked package: about 49.46 MB.

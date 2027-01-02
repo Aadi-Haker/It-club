@@ -2,6 +2,16 @@ export const CODE_LAB_RUNNER_PROTOCOL_VERSION = 1;
 export const PYODIDE_RUNTIME_VERSION = "0.29.3";
 export const MONACO_EDITOR_VERSION = "0.58.0";
 export const TYPESCRIPT_RUNTIME_VERSION = "5.9.3";
+export const SQLJS_RUNTIME_VERSION = "1.17.0";
+export const PHP_WASM_RUNTIME_VERSION = "0.2.0";
+export const WEBR_RUNTIME_VERSION = "0.6.1";
+export const RUBY_WASM_RUNTIME_VERSION = "2.11.1";
+export const CODE_PLAYPAD_RUNTIME_VERSION = "0.23.2";
+export const GO_TOOLCHAIN_VERSION = "0.2.0";
+export const SWIFT_WASM_RUNTIME_VERSION = "0.1.0";
+export const KOTLIN_WASM_RUNTIME_VERSION = "0.4.1";
+export const SCALA_WASM_RUNTIME_VERSION = "0.1.2";
+export const DART_WASM_RUNTIME_VERSION = "0.7.0";
 export const CODE_LAB_LIMITS = Object.freeze({
   sourceBytes: 100_000,
   inputBytes: 32_000,
@@ -9,6 +19,12 @@ export const CODE_LAB_LIMITS = Object.freeze({
   runTimeMs: 20_000,
   runCooldownMs: 1_000,
 });
+
+export function codeLabRunTimeLimit(languageId: string): number {
+  if (["swift", "kotlin", "scala", "dart"].includes(languageId)) return 180_000;
+  if (["c", "cpp", "csharp", "go", "rust"].includes(languageId)) return 120_000;
+  return CODE_LAB_LIMITS.runTimeMs;
+}
 
 export function executionClockNow(): number {
   return performance.now();
@@ -38,14 +54,14 @@ export function createRunnerContentSecurityPolicy(origin: string): string {
   const runnerOrigin = new URL(origin).origin;
   return [
     "default-src 'none'",
-    `script-src ${runnerOrigin}/code-lab/runner/ ${runnerOrigin}/pyodide/ ${runnerOrigin}/typescript/ ${runnerOrigin}/code-lab/java-wasm/ blob: 'unsafe-eval' 'wasm-unsafe-eval'`,
-    `connect-src ${runnerOrigin}/code-lab/runner/workers/ ${runnerOrigin}/pyodide/ ${runnerOrigin}/code-lab/java-wasm/`,
-    "worker-src 'self' blob:",
+    `script-src ${runnerOrigin}/code-lab/runner/ ${runnerOrigin}/assets/vendor/ ${runnerOrigin}/pyodide/ ${runnerOrigin}/typescript/ ${runnerOrigin}/code-lab/java-wasm/ blob: 'unsafe-inline' 'unsafe-eval' 'wasm-unsafe-eval'`,
+    `connect-src ${runnerOrigin}/code-lab/runner/workers/ ${runnerOrigin}/assets/vendor/ ${runnerOrigin}/pyodide/ ${runnerOrigin}/code-lab/java-wasm/ https://cdn.jsdelivr.net/npm/@code-playpad/`,
+    "worker-src 'self' blob: data:",
     "style-src 'none'",
     "img-src 'none'",
     "font-src 'none'",
     "media-src 'none'",
-    "frame-src 'none'",
+    `frame-src ${runnerOrigin} about: blob: data:`,
     "frame-ancestors 'self'",
     "base-uri 'none'",
     "form-action 'none'",
@@ -53,7 +69,9 @@ export function createRunnerContentSecurityPolicy(origin: string): string {
   ].join("; ");
 }
 
-export type CodeLabRuntimeId = "python" | "javascript" | "typescript" | "java";
+export type CodeLabRuntimeId =
+  | "python" | "javascript" | "typescript" | "java" | "sql" | "php" | "r" | "ruby"
+  | "c" | "cpp" | "csharp" | "swift" | "kotlin" | "go" | "rust" | "scala" | "dart";
 export type CodeLabOutputStream = "stdout" | "stderr";
 export type CodeLabErrorCategory = "syntax" | "transpile" | "runtime" | "runtime-load" | "protocol" | "input";
 
@@ -91,7 +109,13 @@ export function validateCodeLabRunRequest(value: unknown): CodeLabRunRequest {
   if (candidate.kind !== "run" || typeof candidate.requestId !== "string" || !candidate.requestId.trim() || candidate.requestId.length > 128) {
     throw new CodeLabProtocolError("The run request is missing a valid request ID.");
   }
-  if (candidate.languageId !== "python" && candidate.languageId !== "javascript" && candidate.languageId !== "typescript" && candidate.languageId !== "java") {
+  if (
+    typeof candidate.languageId !== "string" ||
+    ![
+      "python", "javascript", "typescript", "java", "sql", "php", "r", "ruby",
+      "c", "cpp", "csharp", "swift", "kotlin", "go", "rust", "scala", "dart",
+    ].includes(candidate.languageId)
+  ) {
     throw new CodeLabProtocolError("This language has no local execution runtime.");
   }
   if (typeof candidate.code !== "string" || typeof candidate.stdin !== "string") {
@@ -107,7 +131,7 @@ export function validateCodeLabRunRequest(value: unknown): CodeLabRunRequest {
   return {
     kind: "run",
     requestId: candidate.requestId,
-    languageId: candidate.languageId,
+    languageId: candidate.languageId as CodeLabRuntimeId,
     code: candidate.code,
     stdin: candidate.stdin,
   };

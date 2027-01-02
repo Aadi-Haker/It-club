@@ -312,7 +312,7 @@ memberModal?.addEventListener('click',e=>{if(e.target===memberModal){memberModal
 if (document.getElementById("codeEditor")) {
   window.ITCLUB_LEGACY_CODELAB_REPLACED = true;
   const legacyCodeLabScript = document.createElement("script");
-  legacyCodeLabScript.src = new URL("code-lab-legacy.js?v=code-lab-docker-v3", document.currentScript?.src || window.location.href).href;
+  legacyCodeLabScript.src = new URL("code-lab-legacy.js?v=code-lab-clang-wasi-import-v6", document.currentScript?.src || window.location.href).href;
   document.head.append(legacyCodeLabScript);
 }
 (function () {
@@ -337,12 +337,8 @@ if (document.getElementById("codeEditor")) {
   let currentRunId = 0;
   let capturedOutputLength = 0;
 
-  const privacyNotice = document.querySelector(".editor-note");
-  const privacyNoticeTemplate = document.getElementById("codeLabPrivacyNotice");
-  if (privacyNotice && privacyNoticeTemplate) {
-    privacyNotice.textContent = privacyNoticeTemplate.content.textContent.trim();
-    privacyNotice.classList.add("code-lab-local-notice");
-  }
+  document.querySelector(".editor-note")?.remove();
+  document.getElementById("codeLabPrivacyNotice")?.remove();
   document.querySelectorAll(".language-card").forEach((card) => {
     if (localLanguages.has(card.dataset.language)) return;
     card.disabled = true;

@@ -2,10 +2,23 @@
   const writeHeaders=()=>({'X-CSRF-Token':csrf()});
   async function render(container){
     const permissions=new Set(window.adminPrincipal?.permissions||[]),canUpload=window.adminPrincipal?.is_super_admin||permissions.has('media:upload'),canDelete=window.adminPrincipal?.is_super_admin||permissions.has('media:delete');
-    container.innerHTML=`<section class="panel"><div class="section-heading"><div><span class="eyebrow">ASSET LIBRARY</span><h3>Media Library</h3></div><span class="status-pill">PNG · JPEG · WebP · 5 MB max</span></div>${canUpload?'<form id="mediaUploadForm" class="toolbar media-upload"><label>Upload media<input name="file" type="file" accept="image/png,image/jpeg,image/webp" required></label><button type="submit">Upload asset</button></form>':'<p class="muted">Upload access has not been granted.</p>'}<p id="mediaStatus" role="status" aria-live="polite"></p><div id="mediaList" class="media-grid" aria-live="polite" aria-busy="false"></div></section>`;
+    container.innerHTML=`<section class="panel"><div class="section-heading"><div><span class="eyebrow">ASSET LIBRARY</span><h3>Media Library</h3></div><span class="status-pill">PNG · JPEG · WebP · 5 MB max</span></div>${canUpload?'<form id="mediaUploadForm" class="toolbar media-upload"><label>Choose file<input name="file" type="file" accept="image/png,image/jpeg,image/webp" required></label><div id="mediaDropZone" class="media-drop-zone" role="button" tabindex="0" aria-label="Drop an image here or activate to choose a file"><strong>Drop an image here</strong><span>or select a file above · PNG, JPEG, or WebP up to 5 MB</span></div><button type="submit">Upload asset</button></form>':'<p class="muted">Upload access has not been granted.</p>'}<p id="mediaStatus" role="status" aria-live="polite"></p><div id="mediaList" class="media-grid" aria-live="polite" aria-busy="false"></div></section>`;
     const list=container.querySelector('#mediaList'),status=container.querySelector('#mediaStatus'),form=container.querySelector('#mediaUploadForm');
     let uploadKey='';
-    form?.elements.namedItem('file').addEventListener('change',()=>{uploadKey=newIdempotencyKey();});
+    const fileInput=form?.elements.namedItem('file'),dropZone=container.querySelector('#mediaDropZone');
+    const updateDropLabel=()=>{const file=fileInput?.files[0],label=dropZone?.querySelector('span');if(label&&file)label.textContent=`${file.name} selected · select Upload asset to finish`};
+    fileInput?.addEventListener('change',()=>{uploadKey=newIdempotencyKey();updateDropLabel();});
+    dropZone?.addEventListener('click',()=>fileInput?.click());
+    dropZone?.addEventListener('keydown',event=>{if(event.key==='Enter'||event.key===' '){event.preventDefault();fileInput?.click();}});
+    dropZone?.addEventListener('dragover',event=>{event.preventDefault();dropZone.classList.add('is-dragging');});
+    dropZone?.addEventListener('dragleave',()=>dropZone.classList.remove('is-dragging'));
+    dropZone?.addEventListener('drop',event=>{
+      event.preventDefault();dropZone.classList.remove('is-dragging');
+      const file=event.dataTransfer?.files[0];if(!file)return;
+      if(file.size>5*1024*1024){status.textContent='Choose an image smaller than 5 MB.';return;}
+      if(file.type&&!['image/png','image/jpeg','image/webp'].includes(file.type)){status.textContent='Choose a PNG, JPEG, or WebP image.';return;}
+      const transfer=new DataTransfer();transfer.items.add(file);fileInput.files=transfer.files;fileInput.dispatchEvent(new Event('change',{bubbles:true}));status.textContent=`${file.name} is ready. Select Upload asset to continue.`;
+    });
     form?.addEventListener('submit',async event=>{
       event.preventDefault();const file=form.elements.namedItem('file').files[0];if(!file)return;
       const data=new FormData();data.append('file',file,file.name);const button=form.querySelector('button[type="submit"]');
