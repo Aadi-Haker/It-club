@@ -93,7 +93,7 @@
     if(page==='team'){setText(document,'main .section-header>h2',copy.section_title);applyTeamCards(document.getElementById('fullTeamGrid'),copy.members);}
     if(page==='join'){setText(document,'.form-page-card h2',copy.form_title);setText(document,'.form-page-card>.card-desc',copy.form_copy);setText(document,'#joinPageForm button[type="submit"]',copy.submit_label);}
     if(page==='results'){setText(document,'#selection-check-title',copy.check_title);setText(document,'.selection-checker .card-desc',copy.check_copy);setText(document,'#published-results-title',copy.section_title);const resultsHeading=document.querySelector('#published-results-title');const resultsCopy=resultsHeading?.parentElement?.querySelector('p');if(resultsCopy)resultsCopy.textContent=plainText(copy.section_copy);setText(document,'.event-empty h3',copy.empty_title);setText(document,'.event-empty>p',copy.empty_copy);}
-    if(page==='programs'||page==='community'){setText(document,'main h1',copy.hero_title);setText(document,'main .page-hero p,main .hero-subtitle',copy.hero_summary);}
+    if(page==='programs'||page==='community'){setText(document,'main h1:not(.code-lab-workspace-title)',copy.hero_title);setText(document,'main .page-hero p,main .hero-subtitle',copy.hero_summary);}
     applyFooter(content);applyAnnouncement(content);
     window.dispatchEvent(new CustomEvent('itclub:site-content-applied',{detail:{page}}));
   }

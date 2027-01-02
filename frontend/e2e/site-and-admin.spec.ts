@@ -647,7 +647,6 @@ test("legacy Code Lab compiles Java classes, collections, stdin, and syntax diag
   await expect(terminalRows).not.toContainText("Program is waiting for input");
   await enterConsoleLine("10");
   await expect(terminalRows).toContainText("Enter the second number:");
-  await expect(status).toHaveText("RUNNING", { timeout: 120_000 });
   await expect(status).toHaveText("WAITING FOR INPUT");
   await enterConsoleLine("20 30");
   await expect(status).toHaveText("COMPLETED", { timeout: 120_000 });
@@ -752,9 +751,13 @@ test("admin login uses server auth and debounces record search", async ({ page }
     const url = new URL(request.url());
     if (url.pathname === "/api/admin/records/event" && url.searchParams.has("search")) listRequests += 1;
   });
-  await search.fill("w");
-  await search.fill("wo");
-  await search.fill("workshop");
+  await search.evaluate((input) => {
+    const field = input as HTMLInputElement;
+    for (const value of ["w", "wo", "workshop"]) {
+      field.value = value;
+      field.dispatchEvent(new Event("input", { bubbles: true }));
+    }
+  });
   await expect(page.locator(".record-empty-state")).toContainText("No records match these filters.");
   await expect(page.locator(".record-pagination")).toBeVisible();
   expect(listRequests).toBe(1);

@@ -102,15 +102,19 @@ async function installMocks(page: Page, item: (typeof cases)[number]) {
   return { records, getRecord: () => record };
 }
 
+async function signInAsSuperAdmin(page: Page) {
+  await page.getByLabel("Super Admin ID or Admin ID").fill("super-admin");
+  await page.getByLabel("Password").fill("not-a-live-credential");
+  await page.getByRole("button", { name: "Sign in securely" }).click();
+  await expect(page.locator("#heading")).toHaveText("Executive overview");
+}
+
 for (const item of cases) {
   test(`Super Admin ${item.kind} preview updates, discards, and publishes`, async ({ page }) => {
     const state = await installMocks(page, item);
     await page.setViewportSize({ width: 1440, height: 1000 });
     await page.goto("/admin/");
-    await page.getByLabel("Super Admin ID or Admin ID").fill("super-admin");
-    await page.getByLabel("Password").fill("not-a-live-credential");
-    await page.getByRole("button", { name: "Sign in securely" }).click();
-    await expect(page.locator("#heading")).toHaveText("Executive overview");
+    await signInAsSuperAdmin(page);
     await expect(page.locator(".admin-preview-panel")).toBeVisible();
     await page.locator("#nav").getByRole("button", { name: item.resource, exact: true }).click({ noWaitAfter: true });
     await expect(page.locator("#heading")).toHaveText(item.resource === "Events" ? "Events" : item.resource === "Team members" ? "Team members" : "Website content");
@@ -153,6 +157,7 @@ test("Super Admin preview uses a phone-first frame and mobile Edit/Preview tabs"
   await installMocks(page, cases[0]);
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto("/admin/");
+  await signInAsSuperAdmin(page);
   await expect(page.locator(".admin-preview-mobile-tabs")).toBeVisible();
   await expect(page.locator(".admin-preview-frame-shell")).toHaveAttribute("data-device", "mobile");
   await page.getByRole("button", { name: "Preview", exact: true }).click();
@@ -177,6 +182,7 @@ test("Super Admin image files preview locally and upload only on Publish", async
   });
   await page.setViewportSize({ width: 1440, height: 1000 });
   await page.goto("/admin/");
+  await signInAsSuperAdmin(page);
   await page.locator("#nav").getByRole("button", { name: "Events", exact: true }).click({ noWaitAfter: true });
   await expect(page.locator("#content tbody tr").filter({ hasText: cases[0].title }).getByRole("button", { name: "Edit" })).toBeVisible();
   await page.locator("#content tbody tr").filter({ hasText: cases[0].title }).getByRole("button", { name: "Edit" }).click();
@@ -211,6 +217,7 @@ test("Super Admin site settings preview discards back to the public footer", asy
   const state = await installSiteSettingsMocks(page);
   await page.setViewportSize({ width: 1440, height: 1000 });
   await page.goto("/admin/");
+  await signInAsSuperAdmin(page);
   await page.locator("#nav").getByRole("button", { name: "Site settings", exact: true }).click({ noWaitAfter: true });
   const facebook = page.getByLabel("Facebook URL");
   await expect(facebook).toHaveValue(state.facebook_url);
@@ -234,6 +241,7 @@ test("Super Admin site settings publish only after confirmation", async ({ page 
   const state = await installSiteSettingsMocks(page);
   await page.setViewportSize({ width: 1440, height: 1000 });
   await page.goto("/admin/");
+  await signInAsSuperAdmin(page);
   await page.locator("#nav").getByRole("button", { name: "Site settings", exact: true }).click({ noWaitAfter: true });
   const facebook = page.getByLabel("Facebook URL");
   await expect(facebook).toHaveValue(state.facebook_url);

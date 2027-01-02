@@ -1115,7 +1115,7 @@ body.code-lab-workspace-mode .code-output-terminal[hidden] { display:none!import
 /* Code Lab uses the public site's persisted theme in both views. */
 body.code-lab-hub-mode,
 body.code-lab-workspace-mode {
-  --clab-page-bg:#0c111b;
+  --clab-page-bg:var(--bg);
   --clab-panel-bg:#111a27;
   --clab-panel-raised:#151e2b;
   --clab-card-bg:#141f2e;
@@ -1149,7 +1149,6 @@ body.code-lab-workspace-mode {
 }
 :root[data-theme="light"] body.code-lab-hub-mode,
 :root[data-theme="light"] body.code-lab-workspace-mode {
-  --clab-page-bg:#f5f7fb;
   --clab-panel-bg:#ffffff;
   --clab-panel-raised:#f1f5f9;
   --clab-card-bg:#ffffff;
