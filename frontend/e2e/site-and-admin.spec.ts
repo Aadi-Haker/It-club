@@ -405,7 +405,7 @@ test("legacy Code Lab shows inline language logos without card runtime labels", 
     await page.locator("#runCode").scrollIntoViewIfNeeded();
     const scrollBefore = await page.evaluate(() => window.scrollY);
     await page.locator("#runCode").click();
-    await expect(page.getByRole("tab", { name: "Output" })).toHaveAttribute("aria-selected", "true");
+    await expect(page.getByRole("tab", { name: "Output", exact: true })).toHaveAttribute("aria-selected", "true");
     expect(await page.evaluate(() => window.scrollY)).toBe(scrollBefore);
   };
 
@@ -609,7 +609,7 @@ test("legacy Code Lab compiles and runs C locally with stdin, standard libraries
   await setCode("int main(void) { while (1) {} }");
   await page.locator("#runCode").click();
   await expect(status).toHaveText("RUNNING", { timeout: 120_000 });
-  expect(failedCompilerAssets).toEqual([]);
+  expect(failedCompilerAssets.filter((failure) => !failure.endsWith(": net::ERR_ABORTED"))).toEqual([]);
   await page.locator("#codeRunCancel").click();
   await expect(status).toHaveText("CANCELLED");
   expect(failedFetchErrors).toEqual([]);

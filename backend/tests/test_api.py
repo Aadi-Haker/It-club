@@ -1919,6 +1919,8 @@ def test_legacy_code_lab_isolation_headers_and_terminal_assets_are_scoped():
 
     programs_policy=programs.headers['content-security-policy']
     assert "style-src-attr 'unsafe-inline'" in programs_policy
+    assert 'http://testserver/assets/vendor/pyodide/' in programs_policy
+    assert 'http://testserver/api/local/code-lab/terminal' in programs_policy
     assert 'http://testserver/assets/vendor/php-cli-wasm/0.2.0/' not in programs_policy
     assert 'http://testserver/assets/vendor/webr/0.6.1/' not in programs_policy
     assert 'http://testserver/assets/vendor/java-wasm/0.1.0/' in programs_policy
